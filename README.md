@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 
 # NEPAL AI
 
@@ -112,3 +113,6 @@ Connecting Groq gives NEPAL AI access to an existing model; it does **not** trai
 8. **Reduce API dependence gradually:** first handle narrow tasks locally (classification or OCR), then route only supported tasks to the local model and send other visual questions to Groq.
 
 JavaScript options include [TensorFlow.js](https://www.tensorflow.org/js), which can train or run models in browsers and Node.js and supports transfer learning, and [Transformers.js](https://huggingface.co/docs/transformers.js), which runs compatible pretrained vision models using ONNX Runtime in the browser. For larger training jobs, Python/PyTorch is usually more practical; export a compatible model to TensorFlow.js or ONNX for JavaScript inference. Browser WebGPU support and model size can limit performance.
+=======
+# nepal-ai
+>>>>>>> b234f43470d9ccc72c203597d1d19b8782ac961f
