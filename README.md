@@ -1,0 +1,114 @@
+
+# NEPAL AI
+
+A responsive React starter interface for a bilingual AI assistant inspired by Nepal and the Himalayas.
+
+## Run locally
+
+Install dependencies:
+
+```bash
+npm install
+```
+
+Copy `.env.example` to `.env` and add your Groq API key:
+
+```env
+GROQ_API_KEY=your_groq_api_key_here
+GROQ_MODEL=openai/gpt-oss-20b
+GROQ_VISION_MODEL=qwen/qwen3.8-27b
+BRAVE_SEARCH_API_KEY=your_brave_search_api_key_here
+PORT=3001
+```
+
+Keep `.env` private. API keys are used only by the backend and are never sent to the browser. The Brave key is needed only when **Search the web** is enabled. Search sends the latest question to Brave Search.
+
+Text and vision use separate Groq models. `GROQ_VISION_MODEL` must name a supported vision model; the backend currently allows `qwen/qwen3.8-27b` and `meta-models/muse-spark-open`. Groq lists Qwen 3.8 as a preview model, so confirm that it is available for your account and re-check Groq's model documentation before production use.
+
+If you previously exposed an API key in `.env.example` or committed it to GitHub, revoke it and generate a new one.
+
+Get your API key from:
+https://console.groq.com/keys
+
+Create a Brave Search API key from:
+https://api-dashboard.search.brave.com/register
+
+## Start the application
+
+Start the frontend and API together:
+
+```bash
+npm run dev
+```
+
+Vite runs the frontend at:
+
+http://localhost:5173
+
+The Express API runs at:
+
+http://localhost:3001
+
+Vite proxies `/api` requests to the Express API.
+
+Without a Groq API key, the UI and API health check still work, but chat requests return a setup error.
+
+## Image intelligence
+
+Use the **Image** button to select or drag up to three PNG, JPG/JPEG, or WEBP images into the chat. Each image is limited to 4 MB. Preview and remove images before sending; you can also send an image without typing a question. NEPAL AI uses the vision model to describe diagrams, answer questions, explain educational material, and read clearly visible text. Turn on **Study** for patient, step-by-step tutoring. It responds in Nepali, Romanized Nepali, English, or mixed language based on the conversation.
+
+The browser checks the selected type and size; the API validates the declared MIME type against the file signature and enforces the same size and image-count limits. Images are held in memory, sent to Groq as base64 image input, and are not written to disk or stored in a database by this app. The latest image attachment is reused for follow-up questions in the current browser conversation; starting a new chat clears it. Do not upload sensitive images unless you are comfortable sending them to Groq.
+
+Visible-text extraction currently uses the vision model's image understanding; there is no separate Tesseract/OCR service. Model responses may misread small or blurry text, so check important results.
+
+Groq vision documentation: https://console.groq.com/docs/vision
+
+## Production build
+
+Create a production frontend build:
+
+```bash
+npm run build
+```
+
+Run the API image-payload tests:
+
+```bash
+npm test
+```
+
+## Current scope
+
+- AI chat powered by Groq.
+- Separate text and vision models through `GROQ_MODEL` and `GROQ_VISION_MODEL`.
+- Nepali, Romanized Nepali, English, and mixed-language responses.
+- Conversation context within requests.
+- API request validation and rate limiting.
+- Backend API health check.
+- Optional Brave Search grounding with source links.
+- Image selection, drag and drop, previews, removal, and image-aware answers.
+
+### Not implemented yet
+
+- User authentication.
+- PostgreSQL-backed conversation history; chats currently live in browser memory and are lost on refresh.
+- Standalone OCR engine; visible text is read by the vision model.
+- Custom-trained image models.
+- Production deployment configuration.
+
+**Note:** Search requires `BRAVE_SEARCH_API_KEY`. Without it, normal chat still works, while search requests return a setup error.
+
+## Roadmap for a custom visual model
+
+Connecting Groq gives NEPAL AI access to an existing model; it does **not** train or create a NEPAL AI model. A practical path toward owned visual capabilities is:
+
+1. **Collect permitted data:** start with images you own or datasets whose licenses explicitly allow your intended training and deployment. Record source, license, consent, and any restrictions; remove personal or sensitive information.
+2. **Label consistently:** define a small task and annotation guide (for example, Nepali textbook diagram classes or common objects). Review ambiguous labels and keep train, validation, and test sets separate by source.
+3. **Learn computer-vision basics:** images and tensors, preprocessing, CNNs and vision transformers, loss functions, optimizers, overfitting, and reproducible experiments.
+4. **Train a small baseline:** begin with image classification before attempting OCR or a vision-language model. Use a held-out test set and compare against a simple baseline.
+5. **Evaluate by use case:** track accuracy and per-class precision/recall, inspect a confusion matrix, test Nepali/English and low-quality images separately, and check errors before deployment.
+6. **Try transfer learning:** fine-tune a suitably licensed pretrained classifier with your labeled data. This creates a specialized model, not a general-purpose multimodal assistant.
+7. **Integrate behind a provider interface:** keep a stable backend contract for image analysis, then add a self-hosted model as one provider while retaining Groq as a fallback. Validate outputs and monitor latency, cost, and accuracy.
+8. **Reduce API dependence gradually:** first handle narrow tasks locally (classification or OCR), then route only supported tasks to the local model and send other visual questions to Groq.
+
+JavaScript options include [TensorFlow.js](https://www.tensorflow.org/js), which can train or run models in browsers and Node.js and supports transfer learning, and [Transformers.js](https://huggingface.co/docs/transformers.js), which runs compatible pretrained vision models using ONNX Runtime in the browser. For larger training jobs, Python/PyTorch is usually more practical; export a compatible model to TensorFlow.js or ONNX for JavaScript inference. Browser WebGPU support and model size can limit performance.
