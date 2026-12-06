@@ -981,7 +981,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  app.listen(port, "127.0.0.1", () => {
+  app.listen(port, "0.0.0.0", () => {
     console.log("------------------------------------");
     console.log("NEPAL AI API STARTED");
     console.log(`Server: http://localhost:${port}`);
