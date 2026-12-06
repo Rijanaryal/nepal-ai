@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import nepalAiLogo from "../nepal-ai-logo.webp";
 
 const STORAGE_KEY = "nepal-ai:conversations:v1";
 const KUNDALI_STORAGE_KEY = "nepal-ai:kundali-profile:v1";
@@ -70,6 +71,7 @@ const UI_TEXT = {
     missingKey: "API key missing",
     offline: "Server offline",
     localeLabel: "Switch language to Nepali",
+    options: "More options",
     welcomeEyebrow: "Intelligence from the Himalayas",
     welcomeTitle: <>Namaste, what will you <em>discover</em> today?</>,
     welcomeLede:
@@ -113,7 +115,8 @@ const UI_TEXT = {
     send: "Send message",
     closeMenu: "Close menu",
     openMenu: "Open menu",
-    createdBy: "Created by Rijan Aryal",
+    navigationMenu: "Navigation menu",
+    createdBy: "Founded by Rijon Aryal",
     messageLabel: "Message NEPAL AI",
   },
   ne: {
@@ -129,6 +132,7 @@ const UI_TEXT = {
     missingKey: "API कुञ्जी छैन",
     offline: "सर्भर अफलाइन",
     localeLabel: "भाषा English मा बदल्नुहोस्",
+    options: "थप विकल्पहरू",
     welcomeEyebrow: "हिमालबाट बुद्धिमत्ता",
     welcomeTitle: <>नमस्ते, आज के <em>खोज्नुहुन्छ</em>?</>,
     welcomeLede:
@@ -171,7 +175,8 @@ const UI_TEXT = {
     send: "सन्देश पठाउनुहोस्",
     closeMenu: "मेनु बन्द गर्नुहोस्",
     openMenu: "मेनु खोल्नुहोस्",
-    createdBy: "निर्माता: Rijan Aryal",
+    navigationMenu: "नेभिगेसन मेनु",
+    createdBy: "Rijon Aryal द्वारा स्थापित",
     messageLabel: "NEPAL AI लाई सन्देश",
   },
 };
@@ -233,6 +238,13 @@ const ICONS = {
   check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
   x: <path d="M18 6 6 18M6 6l12 12" />,
   menu: <path d="M4 7h16M4 12h16M4 17h10" />,
+  more: (
+    <>
+      <circle cx="5" cy="12" r="1.5" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+      <circle cx="19" cy="12" r="1.5" fill="currentColor" />
+    </>
+  ),
   trash: (
     <>
       <path d="M4 7h16" />
@@ -1254,7 +1266,10 @@ function StatusPill({ state, language }) {
   }[state] ?? "connecting";
 
   return (
-    <span className={`status status-${tone}`}>
+    <span
+      className={`status status-${tone}`}
+      aria-label={UI_TEXT[language][labelKey]}
+    >
       <i />
       {UI_TEXT[language][labelKey]}
     </span>
@@ -1921,7 +1936,7 @@ function Thinking({ label }) {
   return (
     <article className="turn turn-ai is-thinking">
       <header className="turn-head">
-        <img src="/nepal-ai-logo.webp" alt="" />
+        <img src={nepalAiLogo} alt="" />
         <span>NEPAL AI</span>
       </header>
       <div className="thinking">
@@ -2003,7 +2018,7 @@ function Message({
     <article className={`turn turn-ai ${message.error ? "is-error" : ""}`}>
       {message.error && (
         <header className="turn-head">
-          <img src="/nepal-ai-logo.webp" alt="" />
+          <img src={nepalAiLogo} alt="" />
           <span>NEPAL AI</span>
           <time>{formatTime(message.at)}</time>
         </header>
@@ -2593,6 +2608,11 @@ export default function App() {
   const [studyMode, setStudyMode] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [isMobileLayout, setIsMobileLayout] = useState(() =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(max-width: 900px)").matches,
+  );
+  const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
   const [kundaliOpen, setKundaliOpen] = useState(false);
   const [horoscopeOpen, setHoroscopeOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -2607,6 +2627,12 @@ export default function App() {
   const scrollRef = useRef(null);
   const textareaRef = useRef(null);
   const fileRef = useRef(null);
+  const sidebarRef = useRef(null);
+  const sidebarToggleRef = useRef(null);
+  const drawerCloseRef = useRef(null);
+  const mobileControlsRef = useRef(null);
+  const mobileControlsToggleRef = useRef(null);
+  const previousSidebarOpenRef = useRef(false);
   const voiceRecognitionRef = useRef(null);
   const remindersRef = useRef(reminders);
   const notifiedReminderIdsRef = useRef(
@@ -2620,10 +2646,8 @@ export default function App() {
   const messages = active?.messages ?? [];
   const pending = pendingFor !== null;
   const text = UI_TEXT[language];
-  const sidebarExpanded =
-    typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches
-      ? sidebarOpen
-      : !sidebarCollapsed;
+  const sidebarExpanded = isMobileLayout ? sidebarOpen : !sidebarCollapsed;
+  const mobileDrawerActive = isMobileLayout && sidebarOpen;
   const markFeedbackPrompted = useCallback((conversationId) => {
     if (!conversationId) return;
     setFeedbackPrompted((items) =>
@@ -2647,6 +2671,20 @@ export default function App() {
       )
       .sort((a, b) => b.updatedAt - a.updatedAt),
   })).filter((group) => group.items.length);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(max-width: 900px)");
+    const updateLayout = () => {
+      setIsMobileLayout(mediaQuery.matches);
+      if (!mediaQuery.matches) {
+        setSidebarOpen(false);
+        setMobileControlsOpen(false);
+      }
+    };
+    updateLayout();
+    mediaQuery.addEventListener("change", updateLayout);
+    return () => mediaQuery.removeEventListener("change", updateLayout);
+  }, []);
 
   useEffect(() => {
     saveConversations(conversations);
@@ -2784,11 +2822,59 @@ export default function App() {
   useEffect(() => {
     if (!sidebarOpen) return undefined;
     const onKey = (event) => {
-      if (event.key === "Escape") setSidebarOpen(false);
+      if (event.key === "Escape") {
+        closeSidebar();
+        return;
+      }
+
+      if (event.key !== "Tab") return;
+      const focusable = sidebarRef.current?.querySelectorAll(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+      );
+      if (!focusable?.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    if (sidebarOpen) {
+      drawerCloseRef.current?.focus();
+    } else if (previousSidebarOpenRef.current) {
+      sidebarToggleRef.current?.focus();
+    }
+    previousSidebarOpenRef.current = sidebarOpen;
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    if (!mobileControlsOpen) return undefined;
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        setMobileControlsOpen(false);
+        mobileControlsToggleRef.current?.focus();
+      }
+    };
+    const onPointerDown = (event) => {
+      if (!mobileControlsRef.current?.contains(event.target)) {
+        setMobileControlsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [mobileControlsOpen]);
 
   function appendMessage(conversationId, message) {
     setConversations((list) =>
@@ -3082,6 +3168,8 @@ export default function App() {
       setNotice("Wait for the Horoscope response to finish before changing your chart.");
       return;
     }
+    setKnowledgeOpen(false);
+    setWorkspaceOpen(false);
     setKundaliOpen(true);
     setHoroscopeOpen(false);
     setSidebarOpen(false);
@@ -3092,6 +3180,8 @@ export default function App() {
       setNotice("Review and verify your chart profile before opening Horoscope chat.");
       return;
     }
+    setKnowledgeOpen(false);
+    setWorkspaceOpen(false);
     setKundaliOpen(false);
     setHoroscopeOpen(true);
     setSidebarOpen(false);
@@ -3453,18 +3543,43 @@ export default function App() {
   }
 
   function toggleSidebar() {
-    if (window.matchMedia("(max-width: 900px)").matches) {
+    setMobileControlsOpen(false);
+    if (isMobileLayout) {
       setSidebarOpen((open) => !open);
     } else {
       setSidebarCollapsed((collapsed) => !collapsed);
     }
   }
 
+  function closeSidebar() {
+    setSidebarOpen(false);
+    setMobileControlsOpen(false);
+  }
+
+  function closeSidebarOnSelection(event) {
+    if (
+      isMobileLayout &&
+      event.target instanceof Element &&
+      event.target.closest("button")
+    ) {
+      closeSidebar();
+    }
+  }
+
   return (
     <div className={`app ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
-      <aside id="app-sidebar" className={`sidebar ${sidebarOpen ? "is-open" : ""}`}>
+      <aside
+        id="app-sidebar"
+        ref={sidebarRef}
+        className={`sidebar ${sidebarOpen ? "is-open" : ""}`}
+        role={mobileDrawerActive ? "dialog" : undefined}
+        aria-label={mobileDrawerActive ? text.navigationMenu : undefined}
+        aria-modal={mobileDrawerActive ? "true" : undefined}
+        inert={!sidebarExpanded}
+        onClick={closeSidebarOnSelection}
+      >
         <div className="brand">
-          <img src="/nepal-ai-logo.webp" alt="" />
+          <img src={nepalAiLogo} alt="" />
           <div>
             <div className="brand-name">NEPAL AI</div>
             <div className="brand-sub">{text.tagline}</div>
@@ -3472,6 +3587,7 @@ export default function App() {
           <button
             type="button"
             className="icon-btn drawer-close"
+            ref={drawerCloseRef}
             onClick={() => setSidebarOpen(false)}
             aria-label={text.closeMenu}
           >
@@ -3560,10 +3676,18 @@ export default function App() {
       </aside>
 
       {sidebarOpen && (
-        <div className="scrim" onClick={() => setSidebarOpen(false)} />
+        <button
+          type="button"
+          className="scrim"
+          onClick={closeSidebar}
+          aria-label={text.closeMenu}
+          tabIndex={-1}
+        />
       )}
 
       <main
+        inert={mobileDrawerActive}
+        aria-hidden={mobileDrawerActive ? "true" : undefined}
         className={`main ${!kundaliOpen && !horoscopeOpen && !knowledgeOpen && messages.length === 0 ? "has-home" : ""} ${kundaliOpen || horoscopeOpen ? "has-kundali" : ""} ${workspaceOpen ? "has-artifact-workspace" : ""}`}
         onDragOver={(event) => {
           if (kundaliOpen || horoscopeOpen || knowledgeOpen) return;
@@ -3587,6 +3711,7 @@ export default function App() {
           <button
             type="button"
             className="icon-btn sidebar-toggle"
+            ref={sidebarToggleRef}
             onClick={toggleSidebar}
             aria-label={sidebarExpanded ? text.closeMenu : text.openMenu}
             aria-controls="app-sidebar"
@@ -3595,46 +3720,73 @@ export default function App() {
           >
             <Icon name="menu" />
           </button>
+          <div className="mobile-header-brand">
+            <img src={nepalAiLogo} alt="" />
+            <span>NEPAL AI</span>
+          </div>
           <div className="topbar-title">
             {knowledgeOpen ? text.knowledge : horoscopeOpen ? "Horoscope" : kundaliOpen ? "Kundali AI" : active?.title ?? text.today}
           </div>
-          <div className="topbar-actions">
+          <div
+            ref={mobileControlsRef}
+            className={`topbar-actions ${mobileControlsOpen ? "is-mobile-controls-open" : ""}`}
+          >
             <button
               type="button"
-              className="locale-toggle"
-              onClick={() => setLanguage((current) => current === "en" ? "ne" : "en")}
-              aria-label={text.localeLabel}
-              title={text.localeLabel}
+              ref={mobileControlsToggleRef}
+              className="mobile-controls-toggle"
+              onClick={() => setMobileControlsOpen((open) => !open)}
+              aria-label={text.options}
+              aria-controls="mobile-controls-panel"
+              aria-expanded={mobileControlsOpen}
             >
-              <span className="locale-globe" aria-hidden="true">文</span>
-              {language === "en" ? "नेपाली" : "English"}
+              <Icon name="more" />
             </button>
-            <label className="answer-style-control">
-              <span>{text.answerStyle}</span>
-              <select
-                value={personality}
-                onChange={(event) => changePersonality(event.target.value)}
-                aria-label={text.answerStyle}
-                disabled={pending}
+            <div id="mobile-controls-panel" className="topbar-controls">
+              <button
+                type="button"
+                className="locale-toggle"
+                onClick={() => {
+                  setLanguage((current) => current === "en" ? "ne" : "en");
+                  setMobileControlsOpen(false);
+                }}
+                aria-label={text.localeLabel}
+                title={text.localeLabel}
               >
-                <option value="balanced">{text.balancedStyle}</option>
-                <option value="friendly">{text.friendlyStyle}</option>
-                <option value="professional">{text.professionalStyle}</option>
-                <option value="creative">{text.creativeStyle}</option>
-              </select>
-            </label>
-            <button
-              type="button"
-              className={`workspace-toggle ${workspaceOpen ? "is-active" : ""}`}
-              onClick={() => {
-                setKnowledgeOpen(false);
-                setKundaliOpen(false);
-                setHoroscopeOpen(false);
-                setWorkspaceOpen((open) => !open);
-              }}
-            >
-              Workspace
-            </button>
+                <span className="locale-globe" aria-hidden="true">文</span>
+                {language === "en" ? "नेपाली" : "English"}
+              </button>
+              <label className="answer-style-control">
+                <span>{text.answerStyle}</span>
+                <select
+                  value={personality}
+                  onChange={(event) => {
+                    changePersonality(event.target.value);
+                    setMobileControlsOpen(false);
+                  }}
+                  aria-label={text.answerStyle}
+                  disabled={pending}
+                >
+                  <option value="balanced">{text.balancedStyle}</option>
+                  <option value="friendly">{text.friendlyStyle}</option>
+                  <option value="professional">{text.professionalStyle}</option>
+                  <option value="creative">{text.creativeStyle}</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                className={`workspace-toggle ${workspaceOpen ? "is-active" : ""}`}
+                onClick={() => {
+                  setKnowledgeOpen(false);
+                  setKundaliOpen(false);
+                  setHoroscopeOpen(false);
+                  setWorkspaceOpen((open) => !open);
+                  setMobileControlsOpen(false);
+                }}
+              >
+                Workspace
+              </button>
+            </div>
             <StatusPill state={health} language={language} />
           </div>
         </header>
