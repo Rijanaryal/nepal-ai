@@ -80,6 +80,16 @@ Create a production frontend build:
 npm run build
 ```
 
+Start the production Express server (including the built frontend):
+
+```bash
+npm start
+```
+
+For Render, use `npm install` and `npm run build` as the build command, and
+`npm start` as the start command. The server serves the generated `dist`
+directory and listens on Render's `PORT`.
+
 Run the API image-payload tests:
 
 ```bash

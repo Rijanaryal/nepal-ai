@@ -1,11 +1,12 @@
 import "dotenv/config";
 import express from "express";
 import rateLimit from "express-rate-limit";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const app = express();
-const port = Number(process.env.PORT) || 3001;
+const port = Number(process.env.PORT || 3001);
+const distPath = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
 
 const maxMessages = 20;
 const maxMessageLength = 8000;
@@ -952,6 +953,20 @@ You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
     }
   }
 );
+
+app.use("/api", (_request, response) => {
+  response.status(404).json({ error: "API route not found." });
+});
+
+app.use(express.static(distPath));
+
+app.get("/{*path}", (_request, response, next) => {
+  response.sendFile(resolve(distPath, "index.html"), (error) => {
+    if (error) {
+      next(error);
+    }
+  });
+});
 
 // Error handler
 app.use((error, _request, response, _next) => {
