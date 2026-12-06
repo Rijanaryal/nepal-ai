@@ -3,23 +3,57 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#101b2d" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#f4efe4" />
     <meta
       name="description"
-      content="NEPAL AI — a thoughtful AI assistant inspired by the Himalayas. Ask, learn, and explore in English or Nepali."
+      content="NEPAL AI, an assistant from Nepal for clear explanations, math, code, images, and live news. Ask in English or नेपाली."
     />
+<<<<<<< HEAD
     <strong>FOUNDER: RIJAN ARYAL</strong>
     <link rel="icon" type="image/webp" href="./nepal-ai-logo.webp" />
+=======
+    <meta property="og:title" content="NEPAL AI — Intelligence from the Himalayas" />
+    <meta property="og:type" content="website" />
+    <link rel="icon" type="image/webp" href="/nepal-ai-logo.webp" />
+    <link rel="apple-touch-icon" href="/nepal-ai-logo.webp" />
+>>>>>>> 0b37e93 (Update project for deployment)
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <title>NEPAL AI — Intelligence from the Himalayas</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #f4efe4;
+      }
+      .boot {
+        height: 100vh;
+        display: grid;
+        place-items: center;
+      }
+      .boot img {
+        width: 56px;
+        height: 56px;
+        border-radius: 16px;
+        animation: breathe 1.8s ease-in-out infinite;
+      }
+      @keyframes breathe {
+        50% {
+          opacity: 0.5;
+          transform: scale(0.94);
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot"><img src="/nepal-ai-logo.webp" alt="" /></div>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

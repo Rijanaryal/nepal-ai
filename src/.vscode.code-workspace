@@ -1,0 +1,19 @@
+{
+	"folders": [
+		{
+			"path": "../.vscode"
+		},
+		{
+			"path": "../dist"
+		},
+		{
+			"path": "../node_modules"
+		},
+		{
+			"path": "../server"
+		},
+		{
+			"path": "."
+		}
+	]
+}

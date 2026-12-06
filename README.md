@@ -1,8 +1,6 @@
-<<<<<<< HEAD
-
 # NEPAL AI
 
-A responsive React starter interface for a bilingual AI assistant inspired by Nepal and the Himalayas.
+A full-page, responsive bilingual AI assistant inspired by Nepal and the Himalayas.
 
 ## Run locally
 
@@ -22,7 +20,7 @@ BRAVE_SEARCH_API_KEY=your_brave_search_api_key_here
 PORT=3001
 ```
 
-Keep `.env` private. API keys are used only by the backend and are never sent to the browser. The Brave key is needed only when **Search the web** is enabled. Search sends the latest question to Brave Search.
+Keep `.env` private. API keys are used only by the backend and are never sent to the browser. The Brave key is needed when **Search the web** is enabled or a time-sensitive question triggers automatic search. Search sends the latest question to Brave Search.
 
 Text and vision use separate Groq models. `GROQ_VISION_MODEL` must name a supported vision model; the backend currently allows `qwen/qwen3.8-27b` and `meta-models/muse-spark-open`. Groq lists Qwen 3.8 as a preview model, so confirm that it is available for your account and re-check Groq's model documentation before production use.
 
@@ -52,7 +50,7 @@ http://localhost:3001
 
 Vite proxies `/api` requests to the Express API.
 
-Without a Groq API key, the UI and API health check still work, but chat requests return a setup error.
+Without a Groq API key, the UI and API health check still work, but chat requests return a setup error. If live search is unavailable or returns no usable sources for a current-events question, NEPAL AI returns a fixed notice instead of guessing.
 
 ## Image intelligence
 
@@ -63,6 +61,16 @@ The browser checks the selected type and size; the API validates the declared MI
 Visible-text extraction currently uses the vision model's image understanding; there is no separate Tesseract/OCR service. Model responses may misread small or blurry text, so check important results.
 
 Groq vision documentation: https://console.groq.com/docs/vision
+
+## Translation
+
+The sidebar includes an English ↔ Nepali converter. Translation requests use the configured Groq model and are kept separate from chat history.
+
+## Kundali AI
+
+Open **Horoscope · Kundali AI** in the sidebar and consent to chart processing before uploading a PDF or PNG/JPEG/WEBP image. PDFs are rendered in the browser and up to the first three pages are sent to the configured Groq vision model for structured extraction. Review or edit the extracted JSON before marking it verified, then choose **Open Horoscope chat** to start a separate astrology conversation.
+
+The saved chart profile and Horoscope conversation are stored separately from regular chat history in this browser's local storage; this project has no account system or cloud database. Chart context is sent to Groq only from Horoscope chat. Horoscope conversations are restricted to astrology topics; use the regular chat for general questions. Uploaded chart files are not retained by this app. The model extracts visible chart information but does not calculate planetary positions or guarantee astrological predictions. Astrology is interpretive, not scientifically proven.
 
 ## Production build
 
@@ -83,21 +91,26 @@ npm test
 - AI chat powered by Groq.
 - Separate text and vision models through `GROQ_MODEL` and `GROQ_VISION_MODEL`.
 - Nepali, Romanized Nepali, English, and mixed-language responses.
+- English-first interface with an English/Nepali language switch.
+- Sidebar English ↔ Nepali translation.
 - Conversation context within requests.
 - API request validation and rate limiting.
 - Backend API health check.
 - Optional Brave Search grounding with source links.
+- Automatic Brave Search for detected current-events questions, with a no-data fallback.
 - Image selection, drag and drop, previews, removal, and image-aware answers.
+- Kundali PDF/image reading, editable structured profile, local-device storage, and opt-in chart context.
 
 ### Not implemented yet
 
 - User authentication.
-- PostgreSQL-backed conversation history; chats currently live in browser memory and are lost on refresh.
+- Account-linked or cloud-synced chart profiles and conversation history.
+- A Vedic astrology calculation engine for independently calculating placements, houses, or Dashas.
 - Standalone OCR engine; visible text is read by the vision model.
 - Custom-trained image models.
 - Production deployment configuration.
 
-**Note:** Search requires `BRAVE_SEARCH_API_KEY`. Without it, normal chat still works, while search requests return a setup error.
+**Note:** Search requires `BRAVE_SEARCH_API_KEY`. Without it, normal chat still works; current-events questions receive the fixed live-data-unavailable response.
 
 ## Roadmap for a custom visual model
 
@@ -113,6 +126,3 @@ Connecting Groq gives NEPAL AI access to an existing model; it does **not** trai
 8. **Reduce API dependence gradually:** first handle narrow tasks locally (classification or OCR), then route only supported tasks to the local model and send other visual questions to Groq.
 
 JavaScript options include [TensorFlow.js](https://www.tensorflow.org/js), which can train or run models in browsers and Node.js and supports transfer learning, and [Transformers.js](https://huggingface.co/docs/transformers.js), which runs compatible pretrained vision models using ONNX Runtime in the browser. For larger training jobs, Python/PyTorch is usually more practical; export a compatible model to TensorFlow.js or ONNX for JavaScript inference. Browser WebGPU support and model size can limit performance.
-=======
-# nepal-ai
->>>>>>> b234f43470d9ccc72c203597d1d19b8782ac961f
