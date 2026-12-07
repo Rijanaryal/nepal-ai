@@ -1246,12 +1246,23 @@ function SearchBadge({ search, count }) {
     );
   }
 
+  const failureLabels = {
+    not_configured: "Live search not configured",
+    authentication_failed: "Live search authentication failed",
+    rate_limited: "Live search rate limited",
+    timeout: "Live search timed out",
+    request_failed: "Live search failed",
+    provider_unavailable: "Live search unavailable",
+    invalid_response: "Live search returned invalid results",
+    request_rejected: "Live search request rejected",
+  };
+
   return (
     <span className="badge badge-warn" title={search.reason}>
       <Icon name="alert" size={13} />
       {search.status === "empty"
         ? "No live sources matched"
-        : "Live search unavailable"}
+        : failureLabels[search.reason] ?? "Live search unavailable"}
     </span>
   );
 }

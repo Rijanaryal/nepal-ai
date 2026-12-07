@@ -16,11 +16,11 @@ Copy `.env.example` to `.env` and add your Groq API key:
 GROQ_API_KEY=your_groq_api_key_here
 GROQ_MODEL=openai/gpt-oss-20b
 GROQ_VISION_MODEL=qwen/qwen3.8-27b
-BRAVE_SEARCH_API_KEY=your_brave_search_api_key_here
+TAVILY_API_KEY=your_tavily_api_key_here
 PORT=3001
 ```
 
-Keep `.env` private. API keys are used only by the backend and are never sent to the browser. The Brave key is needed when **Search the web** is enabled or a time-sensitive question triggers automatic search. Search sends the latest question to Brave Search.
+Keep `.env` private. API keys are used only by the backend and are never sent to the browser. The Tavily key is needed when **Search the web** is enabled or a time-sensitive question triggers automatic search. Search sends the latest question to Tavily.
 
 Text and vision use separate Groq models. `GROQ_VISION_MODEL` must name a supported vision model; the backend currently allows `qwen/qwen3.8-27b` and `meta-models/muse-spark-open`. Groq lists Qwen 3.8 as a preview model, so confirm that it is available for your account and re-check Groq's model documentation before production use.
 
@@ -29,8 +29,8 @@ If you previously exposed an API key in `.env.example` or committed it to GitHub
 Get your API key from:
 https://console.groq.com/keys
 
-Create a Brave Search API key from:
-https://api-dashboard.search.brave.com/register
+Create a Tavily Search API key from:
+https://app.tavily.com/
 
 ## Start the application
 
@@ -106,8 +106,8 @@ npm test
 - Conversation context within requests.
 - API request validation and rate limiting.
 - Backend API health check.
-- Optional Brave Search grounding with source links.
-- Automatic Brave Search for detected current-events questions, with a no-data fallback.
+- Optional Tavily Search grounding with source links.
+- Automatic Tavily Search for detected current-events questions, with a no-data fallback.
 - Image selection, drag and drop, previews, removal, and image-aware answers.
 - Kundali PDF/image reading, editable structured profile, local-device storage, and opt-in chart context.
 
@@ -120,7 +120,7 @@ npm test
 - Custom-trained image models.
 - Production deployment configuration.
 
-**Note:** Search requires `BRAVE_SEARCH_API_KEY`. Without it, normal chat still works; current-events questions receive the fixed live-data-unavailable response.
+**Note:** Search requires `TAVILY_API_KEY`. Without it, normal chat still works; current-events questions receive the fixed live-data-unavailable response.
 
 ## Roadmap for a custom visual model
 

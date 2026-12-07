@@ -5,7 +5,7 @@ import { request as httpRequest } from "node:http";
 process.env.GROQ_API_KEY = "test-groq-key";
 process.env.GROQ_MODEL = "openai/gpt-oss-20b";
 process.env.GROQ_VISION_MODEL = "qwen/qwen3.8-27b";
-process.env.BRAVE_SEARCH_API_KEY = "";
+process.env.TAVILY_API_KEY = "";
 
 const { app } = await import("./index.js");
 let server;
@@ -197,30 +197,39 @@ test("visual requests select diagram-first instructions", async () => {
   assert.match(groqPayload.messages[0].content, /concise Mermaid flowchart/);
 });
 
-test("current-events questions automatically search and cite usable results", async () => {
+test("current-events questions automatically search Tavily and cite usable results", async () => {
   const originalFetch = globalThis.fetch;
-  const originalSearchKey = process.env.BRAVE_SEARCH_API_KEY;
+  const originalSearchKey = process.env.TAVILY_API_KEY;
   const sourceUrl = "https://example.com/nepal-news";
-  let braveRequestUrl;
+  let tavilyRequest;
   let groqPayload;
 
-  process.env.BRAVE_SEARCH_API_KEY = "test-brave-key";
+  process.env.TAVILY_API_KEY = "test-tavily-key";
   globalThis.fetch = async (url, options) => {
-    if (String(url).startsWith("https://api.search.brave.com/")) {
-      braveRequestUrl = new URL(url);
-      assert.equal(options.headers["X-Subscription-Token"], "test-brave-key");
+    if (String(url) === "https://api.tavily.com/search") {
+      tavilyRequest = {
+        method: options.method,
+        headers: options.headers,
+        body: JSON.parse(options.body),
+      };
       return new Response(
         JSON.stringify({
-          sources: { [sourceUrl]: { title: "Nepal news update" } },
-          grounding: {
-            generic: [
-              {
-                url: sourceUrl,
-                title: "Nepal news update",
-                snippets: ["A current report about Nepal."],
-              },
-            ],
-          },
+          results: [
+            {
+              url: sourceUrl,
+              title: "Nepal news update",
+              content: "A current report about Nepal.",
+            },
+            {
+              url: "javascript:alert(1)",
+              title: "Unsafe result",
+              content: "This must not reach Groq.",
+            },
+            {
+              url: "https://example.com/no-content",
+              title: "Missing content",
+            },
+          ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
@@ -256,26 +265,34 @@ test("current-events questions automatically search and cite usable results", as
       auto: true,
       reason: null,
     });
+    assert.equal(tavilyRequest.method, "POST");
+    assert.equal(tavilyRequest.headers["Content-Type"], "application/json");
+    assert.equal(tavilyRequest.body.api_key, "test-tavily-key");
     assert.equal(
-      braveRequestUrl.searchParams.get("q"),
+      tavilyRequest.body.query,
       "What are the latest news headlines in Nepal today?",
     );
+    assert.equal(tavilyRequest.body.max_results, 5);
     assert.match(
       groqPayload.messages[0].content,
-      /Brave Search results[\s\S]*A current report about Nepal/,
+      /Tavily search results[\s\S]*A current report about Nepal/,
+    );
+    assert.doesNotMatch(
+      groqPayload.messages[0].content,
+      /Unsafe result|This must not reach Groq|Missing content/,
     );
   } finally {
     globalThis.fetch = originalFetch;
-    process.env.BRAVE_SEARCH_API_KEY = originalSearchKey;
+    process.env.TAVILY_API_KEY = originalSearchKey;
   }
 });
 
 test("current-events questions return the fallback when search is not configured", async () => {
   const originalFetch = globalThis.fetch;
-  const originalSearchKey = process.env.BRAVE_SEARCH_API_KEY;
+  const originalSearchKey = process.env.TAVILY_API_KEY;
   let providerCalled = false;
 
-  process.env.BRAVE_SEARCH_API_KEY = "";
+  process.env.TAVILY_API_KEY = "";
   globalThis.fetch = async () => {
     providerCalled = true;
     throw new Error("No provider request should be made without a search key.");
@@ -296,18 +313,18 @@ test("current-events questions return the fallback when search is not configured
     assert.equal(providerCalled, false);
   } finally {
     globalThis.fetch = originalFetch;
-    process.env.BRAVE_SEARCH_API_KEY = originalSearchKey;
+    process.env.TAVILY_API_KEY = originalSearchKey;
   }
 });
 
 test("current-events questions return the fallback when live search fails", async () => {
   const originalFetch = globalThis.fetch;
-  const originalSearchKey = process.env.BRAVE_SEARCH_API_KEY;
+  const originalSearchKey = process.env.TAVILY_API_KEY;
   let groqCalled = false;
 
-  process.env.BRAVE_SEARCH_API_KEY = "test-brave-key";
+  process.env.TAVILY_API_KEY = "test-tavily-key";
   globalThis.fetch = async (url) => {
-    if (String(url).startsWith("https://api.search.brave.com/")) {
+    if (String(url) === "https://api.tavily.com/search") {
       return new Response("Search unavailable.", { status: 503 });
     }
 
@@ -335,20 +352,20 @@ test("current-events questions return the fallback when live search fails", asyn
     assert.equal(groqCalled, false);
   } finally {
     globalThis.fetch = originalFetch;
-    process.env.BRAVE_SEARCH_API_KEY = originalSearchKey;
+    process.env.TAVILY_API_KEY = originalSearchKey;
   }
 });
 
 test("current-events questions do not call the model without usable sources", async () => {
   const originalFetch = globalThis.fetch;
-  const originalSearchKey = process.env.BRAVE_SEARCH_API_KEY;
+  const originalSearchKey = process.env.TAVILY_API_KEY;
   let groqCalled = false;
 
-  process.env.BRAVE_SEARCH_API_KEY = "test-brave-key";
+  process.env.TAVILY_API_KEY = "test-tavily-key";
   globalThis.fetch = async (url) => {
-    if (String(url).startsWith("https://api.search.brave.com/")) {
+    if (String(url) === "https://api.tavily.com/search") {
       return new Response(
-        JSON.stringify({ sources: {}, grounding: { generic: [] } }),
+        JSON.stringify({ results: [] }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
@@ -377,7 +394,7 @@ test("current-events questions do not call the model without usable sources", as
     assert.equal(groqCalled, false);
   } finally {
     globalThis.fetch = originalFetch;
-    process.env.BRAVE_SEARCH_API_KEY = originalSearchKey;
+    process.env.TAVILY_API_KEY = originalSearchKey;
   }
 });
 
@@ -405,7 +422,7 @@ test("translation requests do not auto-search translated text", async () => {
 
   assert.equal(result.status, 200);
   assert.match(groqPayload.messages[0].content, /return only the translation/i);
-  assert.doesNotMatch(groqPayload.messages[0].content, /Brave Search results/);
+  assert.doesNotMatch(groqPayload.messages[0].content, /Tavily search results/);
 });
 
 test("Kundali extraction requests use strict chart-reading instructions", async () => {
