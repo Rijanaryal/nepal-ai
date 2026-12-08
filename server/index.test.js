@@ -88,6 +88,48 @@ async function withMockGroq(callback, answer = "Mocked NEPAL AI response.") {
   }
 }
 
+test("account routes validate input and report missing PostgreSQL configuration", async () => {
+  const originalDatabaseUrl = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  try {
+    const invalidResponse = await fetch(`http://127.0.0.1:${port}/api/auth/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "", email: "bad", password: "short" }),
+    });
+    const invalidBody = await invalidResponse.json();
+    assert.equal(invalidResponse.status, 400);
+    assert.match(invalidBody.error, /name/);
+
+    const invalidLoginResponse = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "", password: "" }),
+    });
+    assert.equal(invalidLoginResponse.status, 400);
+
+    const sessionResponse = await fetch(`http://127.0.0.1:${port}/api/auth/session`);
+    assert.deepEqual(await sessionResponse.json(), { user: null });
+
+    const validResponse = await fetch(`http://127.0.0.1:${port}/api/auth/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Test User",
+        email: "test@example.com",
+        password: "test-password-123",
+      }),
+    });
+    const validBody = await validResponse.json();
+    assert.equal(validResponse.status, 503);
+    assert.match(validBody.error, /DATABASE_URL/);
+  } finally {
+    if (originalDatabaseUrl !== undefined) {
+      process.env.DATABASE_URL = originalDatabaseUrl;
+    }
+  }
+});
+
 const liveDataFallback =
   "I'm sorry, but I don’t have access to live data or the ability to browse the internet, so I can’t provide today’s current news. If you’d like up-to-date information, you might check reliable news websites, news apps, or official news channels. Let me know if there’s anything else I can help with!";
 

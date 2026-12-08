@@ -1,12 +1,34 @@
 import "dotenv/config";
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  scrypt as scryptCallback,
+  timingSafeEqual,
+} from "node:crypto";
 import express from "express";
 import rateLimit from "express-rate-limit";
+import { promisify } from "node:util";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import pg from "pg";
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
 const distPath = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
+const { Pool } = pg;
+const scrypt = promisify(scryptCallback);
+const sessionCookieName = "nepal_ai_session";
+const sessionMaxAgeMs = 30 * 24 * 60 * 60 * 1000;
+const authRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too many account attempts. Please try again later." },
+});
+let databasePool;
+let databaseSetup;
 
 const maxMessages = 20;
 const maxMessageLength = 8000;
@@ -285,6 +307,226 @@ function normalizeHttpUrl(value) {
     return null;
   }
 }
+
+function getDatabasePool() {
+  const connectionString = process.env.DATABASE_URL?.trim();
+  if (!connectionString) return null;
+  databasePool ??= new Pool({
+    connectionString,
+    max: 10,
+    connectionTimeoutMillis: 5000,
+  });
+  return databasePool;
+}
+
+async function ensureAuthTables(pool) {
+  if (!databaseSetup) {
+    databaseSetup = pool.query(`
+      CREATE TABLE IF NOT EXISTS app_users (
+        id UUID PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS app_sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS app_sessions_user_id_idx
+        ON app_sessions (user_id);
+    `).catch((error) => {
+      databaseSetup = null;
+      throw error;
+    });
+  }
+  await databaseSetup;
+}
+
+function hashSessionToken(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function readSessionCookie(request) {
+  const cookie = request.headers.cookie
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${sessionCookieName}=`));
+  return cookie ? cookie.slice(sessionCookieName.length + 1) : "";
+}
+
+function setSessionCookie(response, token) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  response.setHeader(
+    "Set-Cookie",
+    `${sessionCookieName}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(sessionMaxAgeMs / 1000)}${secure}`,
+  );
+}
+
+function clearSessionCookie(response) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  response.setHeader(
+    "Set-Cookie",
+    `${sessionCookieName}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`,
+  );
+}
+
+async function createSession(pool, userId, response) {
+  const token = randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + sessionMaxAgeMs);
+  await pool.query(
+    "INSERT INTO app_sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)",
+    [hashSessionToken(token), userId, expiresAt],
+  );
+  setSessionCookie(response, token);
+}
+
+function accountServiceUnavailable(response, error) {
+  if (error) console.error("ACCOUNT DATABASE REQUEST FAILED:", error);
+  return response.status(503).json({
+    error: error
+      ? "Could not reach PostgreSQL. Check DATABASE_URL and try again."
+      : "Account access requires a PostgreSQL DATABASE_URL.",
+  });
+}
+
+app.post(
+  "/api/auth/signup",
+  authRateLimit,
+  express.json({ limit: "10kb" }),
+  async (request, response) => {
+    const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
+    const email = typeof request.body?.email === "string"
+      ? request.body.email.trim().toLowerCase()
+      : "";
+    const password = typeof request.body?.password === "string"
+      ? request.body.password
+      : "";
+
+    if (!name || name.length > 80) {
+      return response.status(400).json({ error: "Enter a name under 80 characters." });
+    }
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return response.status(400).json({ error: "Enter a valid email address." });
+    }
+    if (password.length < 8 || password.length > 128) {
+      return response.status(400).json({
+        error: "Choose a password between 8 and 128 characters.",
+      });
+    }
+
+    const pool = getDatabasePool();
+    if (!pool) return accountServiceUnavailable(response);
+
+    try {
+      await ensureAuthTables(pool);
+      const salt = randomBytes(16).toString("hex");
+      const passwordHash = Buffer.from(await scrypt(password, salt, 64)).toString("hex");
+      await pool.query(
+        `INSERT INTO app_users (id, email, name, password_hash)
+         VALUES ($1, $2, $3, $4)`,
+        [randomUUID(), email, name, `${salt}:${passwordHash}`],
+      );
+      return response.status(201).json({
+        message: "Account created. Log in to continue.",
+      });
+    } catch (error) {
+      if (error.code === "23505") {
+        return response.status(409).json({ error: "An account with that email already exists." });
+      }
+      return accountServiceUnavailable(response, error);
+    }
+  },
+);
+
+app.post(
+  "/api/auth/login",
+  authRateLimit,
+  express.json({ limit: "10kb" }),
+  async (request, response) => {
+    const email = typeof request.body?.email === "string"
+      ? request.body.email.trim().toLowerCase()
+      : "";
+    const password = typeof request.body?.password === "string"
+      ? request.body.password
+      : "";
+    if (!email || password.length === 0 || password.length > 128) {
+      return response.status(400).json({ error: "Enter your email and password." });
+    }
+
+    const pool = getDatabasePool();
+    if (!pool) return accountServiceUnavailable(response);
+
+    try {
+      await ensureAuthTables(pool);
+      const result = await pool.query(
+        "SELECT id, email, name, password_hash FROM app_users WHERE email = $1",
+        [email],
+      );
+      const user = result.rows[0];
+      const [salt, storedHash] = user?.password_hash?.split(":") ?? [];
+      const passwordHash = Buffer.from(
+        await scrypt(password, salt || "0".repeat(32), 64),
+      );
+      const expectedHash = Buffer.from(storedHash || "0".repeat(128));
+      const validPassword = Boolean(
+        user &&
+        passwordHash.length === expectedHash.length &&
+        timingSafeEqual(passwordHash, expectedHash),
+      );
+      if (!user || !validPassword) {
+        return response.status(401).json({ error: "Email or password is incorrect." });
+      }
+
+      await pool.query("DELETE FROM app_sessions WHERE expires_at <= NOW()");
+      await createSession(pool, user.id, response);
+      return response.json({ user: { id: user.id, email: user.email, name: user.name } });
+    } catch (error) {
+      return accountServiceUnavailable(response, error);
+    }
+  },
+);
+
+app.get("/api/auth/session", async (request, response) => {
+  const token = readSessionCookie(request);
+  if (!token) return response.json({ user: null });
+  const pool = getDatabasePool();
+  if (!pool) return accountServiceUnavailable(response);
+
+  try {
+    await ensureAuthTables(pool);
+    const result = await pool.query(
+      `SELECT u.id, u.email, u.name
+       FROM app_sessions s
+       JOIN app_users u ON u.id = s.user_id
+       WHERE s.token_hash = $1 AND s.expires_at > NOW()`,
+      [hashSessionToken(token)],
+    );
+    return response.json({ user: result.rows[0] ?? null });
+  } catch (error) {
+    return accountServiceUnavailable(response, error);
+  }
+});
+
+app.post("/api/auth/logout", async (request, response) => {
+  const token = readSessionCookie(request);
+  const pool = getDatabasePool();
+  if (token && !pool) return accountServiceUnavailable(response);
+  if (token && pool) {
+    try {
+      await ensureAuthTables(pool);
+      await pool.query("DELETE FROM app_sessions WHERE token_hash = $1", [
+        hashSessionToken(token),
+      ]);
+    } catch (error) {
+      return accountServiceUnavailable(response, error);
+    }
+  }
+  clearSessionCookie(response);
+  return response.json({ user: null });
+});
 
 // Groq API health check
 app.get("/api/health", (_request, response) => {

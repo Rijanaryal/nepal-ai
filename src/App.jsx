@@ -10,6 +10,7 @@ const ARTIFACTS_STORAGE_KEY = "nepal-ai:artifacts:v1";
 const REMINDERS_STORAGE_KEY = "nepal-ai:reminders:v1";
 const FEEDBACK_PROMPTED_STORAGE_KEY = "nepal-ai:feedback-prompted:v1";
 const PERSONALITY_STORAGE_KEY = "nepal-ai:personality:v1";
+const GUEST_QUESTION_USED_KEY = "nepal-ai:guest-question-used:v1";
 const MAX_CONVERSATIONS = 40;
 const MAX_HISTORY_MESSAGES = 20;
 const MAX_CONVERSATION_CHARS = 30000;
@@ -118,6 +119,19 @@ const UI_TEXT = {
     navigationMenu: "Navigation menu",
     createdBy: "Founded by Rijon Aryal",
     messageLabel: "Message NEPAL AI",
+    login: "Log in",
+    logout: "Log out",
+    signup: "Sign up",
+    authPrompt: "Enjoyed your first answer? Create an account or log in to keep chatting.",
+    authName: "Name",
+    authEmail: "Email address",
+    authPassword: "Password",
+    authCreateAccount: "Create account",
+    authWelcomeBack: "Welcome back",
+    authNewHere: "New here?",
+    authAlreadyAccount: "Already have an account?",
+    authSignupComplete: "Account created. Log in to continue.",
+    authClose: "Close account dialog",
   },
   ne: {
     tagline: "हिमालबाट बुद्धिमत्ता",
@@ -178,6 +192,19 @@ const UI_TEXT = {
     navigationMenu: "नेभिगेसन मेनु",
     createdBy: "Rijon Aryal द्वारा स्थापित",
     messageLabel: "NEPAL AI लाई सन्देश",
+    login: "लगइन",
+    logout: "लगआउट",
+    signup: "खाता खोल्नुहोस्",
+    authPrompt: "पहिलो जवाफ मन पर्‍यो? कुराकानी जारी राख्न खाता खोल्नुहोस् वा लगइन गर्नुहोस्।",
+    authName: "नाम",
+    authEmail: "इमेल ठेगाना",
+    authPassword: "पासवर्ड",
+    authCreateAccount: "खाता खोल्नुहोस्",
+    authWelcomeBack: "फेरि स्वागत छ",
+    authNewHere: "यहाँ नयाँ हुनुहुन्छ?",
+    authAlreadyAccount: "पहिल्यै खाता छ?",
+    authSignupComplete: "खाता बन्यो। जारी राख्न लगइन गर्नुहोस्।",
+    authClose: "खाता संवाद बन्द गर्नुहोस्",
   },
 };
 
@@ -2589,6 +2616,132 @@ function HoroscopeChatPage({
   );
 }
 
+function AuthDialog({ language, initialMode, onClose, onAuthenticated }) {
+  const text = UI_TEXT[language];
+  const [mode, setMode] = useState(initialMode);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const response = await fetch(`/api/auth/${mode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, password }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Account request failed.");
+
+      if (mode === "signup") {
+        setMode("login");
+        setPassword("");
+        setMessage(text.authSignupComplete);
+      } else {
+        onAuthenticated(result.user);
+      }
+    } catch (requestError) {
+      setError(requestError.message || "Could not reach the account service.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="auth-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        className="auth-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-dialog-title"
+      >
+        <button
+          type="button"
+          className="auth-close"
+          onClick={onClose}
+          aria-label={text.authClose}
+        >
+          ×
+        </button>
+        <p className="auth-eyebrow">{mode === "signup" ? text.signup : text.login}</p>
+        <h2 id="auth-dialog-title">
+          {mode === "signup" ? text.authCreateAccount : text.authWelcomeBack}
+        </h2>
+        <p className="auth-description">{text.authPrompt}</p>
+        <form className="auth-form" onSubmit={submit}>
+          {mode === "signup" && (
+            <label>
+              <span>{text.authName}</span>
+              <input
+                autoComplete="name"
+                maxLength={80}
+                required
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </label>
+          )}
+          <label>
+            <span>{text.authEmail}</span>
+            <input
+              type="email"
+              autoComplete="email"
+              maxLength={254}
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+            />
+          </label>
+          <label>
+            <span>{text.authPassword}</span>
+            <input
+              type="password"
+              autoComplete={mode === "signup" ? "new-password" : "current-password"}
+              minLength={mode === "signup" ? 8 : undefined}
+              maxLength={128}
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </label>
+          {message && <p className="auth-message" role="status">{message}</p>}
+          {error && <p className="auth-error" role="alert">{error}</p>}
+          <button type="submit" className="auth-submit" disabled={busy}>
+            {busy
+              ? (language === "ne" ? "कृपया पर्खनुहोस्…" : "Please wait…")
+              : mode === "signup" ? text.authCreateAccount : text.login}
+          </button>
+        </form>
+        <p className="auth-switch">
+          {mode === "signup" ? text.authAlreadyAccount : text.authNewHere}{" "}
+          <button
+            type="button"
+            onClick={() => {
+              setMode((current) => current === "signup" ? "login" : "signup");
+              setError("");
+              setMessage("");
+            }}
+          >
+            {mode === "signup" ? text.login : text.signup}
+          </button>
+        </p>
+      </section>
+    </div>
+  );
+}
+
 /* ---------- app ---------- */
 
 export default function App() {
@@ -2634,6 +2787,16 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState("");
   const [health, setHealth] = useState("checking");
+  const [user, setUser] = useState(null);
+  const [authDialogOpen, setAuthDialogOpen] = useState(false);
+  const [authDialogMode, setAuthDialogMode] = useState("login");
+  const [guestQuestionUsed, setGuestQuestionUsed] = useState(() => {
+    try {
+      return localStorage.getItem(GUEST_QUESTION_USED_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
 
   const scrollRef = useRef(null);
   const textareaRef = useRef(null);
@@ -2797,6 +2960,22 @@ export default function App() {
         if (!cancelled) setHealth("offline");
       });
 
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/auth/session")
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not restore account session.");
+        if (!cancelled) setUser(result.user);
+      })
+      .catch((error) => {
+        if (!cancelled) setNotice(error.message);
+      });
     return () => {
       cancelled = true;
     };
@@ -3023,6 +3202,16 @@ export default function App() {
         connections: data.connections ?? [],
         timeline: data.timeline ?? [],
       });
+      if (!user && !guestQuestionUsed) {
+        try {
+          localStorage.setItem(GUEST_QUESTION_USED_KEY, "true");
+        } catch (error) {
+          setNotice(`Could not save guest access status: ${error.message}`);
+        }
+        setGuestQuestionUsed(true);
+        setAuthDialogMode("signup");
+        setAuthDialogOpen(true);
+      }
       if (voiceEnabled) speakText(data.answer);
     } catch (error) {
       appendMessage(conversationId, {
@@ -3041,6 +3230,13 @@ export default function App() {
     const typed = (typeof override === "string" ? override : input).trim();
 
     if ((!typed && attachments.length === 0) || pending) return;
+
+    if (!user && guestQuestionUsed) {
+      if (typeof override === "string") setInput(typed);
+      setAuthDialogMode("signup");
+      setAuthDialogOpen(true);
+      return;
+    }
 
     if (typed.length > MAX_MESSAGE_CHARS) {
       setNotice(
@@ -3093,6 +3289,23 @@ export default function App() {
     setAttachments([]);
 
     await runTurn(id, buildHistory(nextMessages), images);
+  }
+
+  async function handleAccountButton() {
+    if (!user) {
+      setAuthDialogMode("login");
+      setAuthDialogOpen(true);
+      return;
+    }
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not log out.");
+      setUser(null);
+      setNotice(language === "ne" ? "तपाईं लगआउट हुनुभयो।" : "You are logged out.");
+    } catch (error) {
+      setNotice(error.message || "Could not log out.");
+    }
   }
 
   function updateHoroscopeMessages(nextMessages) {
@@ -3744,6 +3957,14 @@ export default function App() {
           >
             <button
               type="button"
+              className="auth-trigger"
+              onClick={handleAccountButton}
+              title={user?.email || text.login}
+            >
+              {user ? text.logout : text.login}
+            </button>
+            <button
+              type="button"
               ref={mobileControlsToggleRef}
               className="mobile-controls-toggle"
               onClick={() => setMobileControlsOpen((open) => !open)}
@@ -4043,6 +4264,18 @@ export default function App() {
           </div>
         )}
       </main>
+      {authDialogOpen && (
+        <AuthDialog
+          language={language}
+          initialMode={authDialogMode}
+          onClose={() => setAuthDialogOpen(false)}
+          onAuthenticated={(authenticatedUser) => {
+            setUser(authenticatedUser);
+            setAuthDialogOpen(false);
+            setNotice(language === "ne" ? "तपाईं लगइन हुनुभयो।" : "You are logged in.");
+          }}
+        />
+      )}
     </div>
   );
 }

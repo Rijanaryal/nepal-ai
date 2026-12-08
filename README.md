@@ -17,10 +17,13 @@ GROQ_API_KEY=your_groq_api_key_here
 GROQ_MODEL=openai/gpt-oss-20b
 GROQ_VISION_MODEL=qwen/qwen3.8-27b
 TAVILY_API_KEY=your_tavily_api_key_here
+DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require
 PORT=3001
 ```
 
 Keep `.env` private. API keys are used only by the backend and are never sent to the browser. The Tavily key is needed when **Search the web** is enabled or a time-sensitive question triggers automatic search. Search sends the latest question to Tavily.
+
+Set `DATABASE_URL` to a PostgreSQL connection string to enable accounts. On first signup, the API creates its `app_users` and `app_sessions` tables. Visitors can ask one question before being asked to sign up or log in; signup then takes them to login. PostgreSQL stores account and session data; chat history remains stored in the browser on that device.
 
 Text and vision use separate Groq models. `GROQ_VISION_MODEL` must name a supported vision model; the backend currently allows `qwen/qwen3.8-27b` and `meta-models/muse-spark-open`. Groq lists Qwen 3.8 as a preview model, so confirm that it is available for your account and re-check Groq's model documentation before production use.
 
@@ -105,6 +108,8 @@ npm test
 - Sidebar English ↔ Nepali translation.
 - Conversation context within requests.
 - API request validation and rate limiting.
+- PostgreSQL-backed email/password signup, login, and sessions.
+- One-question guest access followed by an account prompt.
 - Backend API health check.
 - Optional Tavily Search grounding with source links.
 - Automatic Tavily Search for detected current-events questions, with a no-data fallback.
@@ -113,7 +118,6 @@ npm test
 
 ### Not implemented yet
 
-- User authentication.
 - Account-linked or cloud-synced chart profiles and conversation history.
 - A Vedic astrology calculation engine for independently calculating placements, houses, or Dashas.
 - Standalone OCR engine; visible text is read by the vision model.
