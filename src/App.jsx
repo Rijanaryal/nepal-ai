@@ -100,6 +100,7 @@ const UI_TEXT = {
     webSearch: "Web search",
     studyMode: "Study",
     voice: "Voice",
+    sound: "Sound",
     listening: "Listening…",
     memory: "Memory",
     memorySaved: "Saved to memory",
@@ -173,6 +174,7 @@ const UI_TEXT = {
     webSearch: "वेब खोज",
     studyMode: "अध्ययन",
     voice: "आवाज",
+    sound: "ध्वनि",
     listening: "सुन्दैछ…",
     memory: "सम्झना",
     memorySaved: "सम्झनामा सुरक्षित गरियो",
@@ -2764,6 +2766,15 @@ export default function App() {
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [language, setLanguage] = useState("en");
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem("nepal-ai:theme") === "dark" ? "dark" : "light"; }
+    catch { return "light"; }
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("nepal-ai:theme", theme); } catch {}
+  }, [theme]);
   const [activeId, setActiveId] = useState(null);
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState([]);
@@ -3791,7 +3802,7 @@ export default function App() {
   }
 
   return (
-    <div className={`app ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
+    <div data-theme={theme} className={`app ${sidebarCollapsed ? "is-sidebar-collapsed" : ""}`}>
       <aside
         id="app-sidebar"
         ref={sidebarRef}
@@ -3975,6 +3986,16 @@ export default function App() {
               <Icon name="more" />
             </button>
             <div id="mobile-controls-panel" className="topbar-controls">
+              <button
+                type="button"
+                className="theme-toggle"
+                onClick={() => setTheme((current) => current === "dark" ? "light" : "dark")}
+                aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+                title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+              >
+                <span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>
+                {theme === "dark" ? "Light mode" : "Dark mode"}
+              </button>
               <button
                 type="button"
                 className="locale-toggle"
@@ -4215,11 +4236,11 @@ export default function App() {
                   type="button"
                   className={`toggle ${voiceEnabled ? "is-on" : ""}`}
                   aria-pressed={voiceEnabled}
-                  title={text.voice}
+                  title={text.sound}
                   onClick={() => setVoiceEnabled((value) => !value)}
                 >
                   <Icon name="speaker" size={14} />
-                  {text.voice}
+                  {text.sound}
                 </button>
                 <button
                   type="button"
