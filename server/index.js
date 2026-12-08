@@ -319,6 +319,50 @@ function getDatabasePool() {
   return databasePool;
 }
 
+function getDatabaseTargetId(connectionString = process.env.DATABASE_URL) {
+  if (!connectionString) return "not-configured";
+
+  try {
+    const url = new URL(connectionString);
+    const target = `${url.hostname}:${url.port || "5432"}${url.pathname}`;
+    return createHash("sha256").update(target).digest("hex").slice(0, 12);
+  } catch {
+    return "invalid-url";
+  }
+}
+
+function normalizeEmail(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+async function createPasswordHash(password) {
+  const salt = randomBytes(16).toString("hex");
+  const passwordHash = Buffer.from(await scrypt(password, salt, 64)).toString("hex");
+  return `${salt}:${passwordHash}`;
+}
+
+async function verifyPasswordHash(password, storedPasswordHash) {
+  const match = typeof storedPasswordHash === "string"
+    ? /^([a-f0-9]{32}):([a-f0-9]{128})$/i.exec(storedPasswordHash)
+    : null;
+  const salt = match?.[1] ?? "0".repeat(32);
+  const expectedHash = match
+    ? Buffer.from(match[2], "hex")
+    : Buffer.alloc(64);
+  const passwordHash = Buffer.from(await scrypt(password, salt, 64));
+  const matches = timingSafeEqual(passwordHash, expectedHash);
+
+  return { matches: Boolean(match && matches), formatValid: Boolean(match) };
+}
+
+function logAuthDiagnostic(operation, outcome) {
+  console.info("ACCOUNT AUTH", {
+    operation,
+    outcome,
+    databaseId: getDatabaseTargetId(),
+  });
+}
+
 async function ensureAuthTables(pool) {
   if (!databaseSetup) {
     databaseSetup = pool.query(`
@@ -383,8 +427,16 @@ async function createSession(pool, userId, response) {
   setSessionCookie(response, token);
 }
 
-function accountServiceUnavailable(response, error) {
-  if (error) console.error("ACCOUNT DATABASE REQUEST FAILED:", error);
+function accountServiceUnavailable(response, error, operation = "request") {
+  if (error) {
+    console.error("ACCOUNT DATABASE REQUEST FAILED:", {
+      operation,
+      databaseId: getDatabaseTargetId(),
+      errorCode: error.code || error.name || "unknown",
+    });
+  } else {
+    logAuthDiagnostic(operation, "database_not_configured");
+  }
   return response.status(503).json({
     error: error
       ? "Could not reach PostgreSQL. Check DATABASE_URL and try again."
@@ -398,9 +450,7 @@ app.post(
   express.json({ limit: "10kb" }),
   async (request, response) => {
     const name = typeof request.body?.name === "string" ? request.body.name.trim() : "";
-    const email = typeof request.body?.email === "string"
-      ? request.body.email.trim().toLowerCase()
-      : "";
+    const email = normalizeEmail(request.body?.email);
     const password = typeof request.body?.password === "string"
       ? request.body.password
       : "";
@@ -418,25 +468,25 @@ app.post(
     }
 
     const pool = getDatabasePool();
-    if (!pool) return accountServiceUnavailable(response);
+    if (!pool) return accountServiceUnavailable(response, null, "signup");
 
     try {
       await ensureAuthTables(pool);
-      const salt = randomBytes(16).toString("hex");
-      const passwordHash = Buffer.from(await scrypt(password, salt, 64)).toString("hex");
       await pool.query(
         `INSERT INTO app_users (id, email, name, password_hash)
          VALUES ($1, $2, $3, $4)`,
-        [randomUUID(), email, name, `${salt}:${passwordHash}`],
+        [randomUUID(), email, name, await createPasswordHash(password)],
       );
+      logAuthDiagnostic("signup", "account_created");
       return response.status(201).json({
         message: "Account created. Log in to continue.",
       });
     } catch (error) {
       if (error.code === "23505") {
+        logAuthDiagnostic("signup", "duplicate_email");
         return response.status(409).json({ error: "An account with that email already exists." });
       }
-      return accountServiceUnavailable(response, error);
+      return accountServiceUnavailable(response, error, "signup");
     }
   },
 );
@@ -446,9 +496,7 @@ app.post(
   authRateLimit,
   express.json({ limit: "10kb" }),
   async (request, response) => {
-    const email = typeof request.body?.email === "string"
-      ? request.body.email.trim().toLowerCase()
-      : "";
+    const email = normalizeEmail(request.body?.email);
     const password = typeof request.body?.password === "string"
       ? request.body.password
       : "";
@@ -457,7 +505,7 @@ app.post(
     }
 
     const pool = getDatabasePool();
-    if (!pool) return accountServiceUnavailable(response);
+    if (!pool) return accountServiceUnavailable(response, null, "login");
 
     try {
       await ensureAuthTables(pool);
@@ -466,25 +514,29 @@ app.post(
         [email],
       );
       const user = result.rows[0];
-      const [salt, storedHash] = user?.password_hash?.split(":") ?? [];
-      const passwordHash = Buffer.from(
-        await scrypt(password, salt || "0".repeat(32), 64),
+      const { matches, formatValid } = await verifyPasswordHash(
+        password,
+        user?.password_hash,
       );
-      const expectedHash = Buffer.from(storedHash || "0".repeat(128));
-      const validPassword = Boolean(
-        user &&
-        passwordHash.length === expectedHash.length &&
-        timingSafeEqual(passwordHash, expectedHash),
-      );
-      if (!user || !validPassword) {
+      if (!user) {
+        logAuthDiagnostic("login", "account_not_found");
+        return response.status(401).json({ error: "Email or password is incorrect." });
+      }
+      if (!formatValid) {
+        logAuthDiagnostic("login", "stored_hash_format_invalid");
+        return response.status(401).json({ error: "Email or password is incorrect." });
+      }
+      if (!matches) {
+        logAuthDiagnostic("login", "password_mismatch");
         return response.status(401).json({ error: "Email or password is incorrect." });
       }
 
       await pool.query("DELETE FROM app_sessions WHERE expires_at <= NOW()");
       await createSession(pool, user.id, response);
+      logAuthDiagnostic("login", "session_created");
       return response.json({ user: { id: user.id, email: user.email, name: user.name } });
     } catch (error) {
-      return accountServiceUnavailable(response, error);
+      return accountServiceUnavailable(response, error, "login");
     }
   },
 );
@@ -493,7 +545,7 @@ app.get("/api/auth/session", async (request, response) => {
   const token = readSessionCookie(request);
   if (!token) return response.json({ user: null });
   const pool = getDatabasePool();
-  if (!pool) return accountServiceUnavailable(response);
+  if (!pool) return accountServiceUnavailable(response, null, "session");
 
   try {
     await ensureAuthTables(pool);
@@ -504,16 +556,20 @@ app.get("/api/auth/session", async (request, response) => {
        WHERE s.token_hash = $1 AND s.expires_at > NOW()`,
       [hashSessionToken(token)],
     );
+    logAuthDiagnostic(
+      "session",
+      result.rows[0] ? "session_valid" : "session_not_found_or_expired",
+    );
     return response.json({ user: result.rows[0] ?? null });
   } catch (error) {
-    return accountServiceUnavailable(response, error);
+    return accountServiceUnavailable(response, error, "session");
   }
 });
 
 app.post("/api/auth/logout", async (request, response) => {
   const token = readSessionCookie(request);
   const pool = getDatabasePool();
-  if (token && !pool) return accountServiceUnavailable(response);
+  if (token && !pool) return accountServiceUnavailable(response, null, "logout");
   if (token && pool) {
     try {
       await ensureAuthTables(pool);
@@ -521,7 +577,7 @@ app.post("/api/auth/logout", async (request, response) => {
         hashSessionToken(token),
       ]);
     } catch (error) {
-      return accountServiceUnavailable(response, error);
+      return accountServiceUnavailable(response, error, "logout");
     }
   }
   clearSessionCookie(response);
@@ -1221,7 +1277,7 @@ app.use((error, _request, response, _next) => {
 });
   
 // Start server
-export { app };
+export { app, createPasswordHash, normalizeEmail, verifyPasswordHash };
 
 if (
   process.argv[1] &&
