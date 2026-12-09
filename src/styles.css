@@ -7219,3 +7219,196 @@ body { overflow:hidden; }
   .app .focus-weather strong { font-size:20px !important; }
   .app .focus-weather small { font-size:8px !important; }
 }
+
+/* ===== V9: dark-mode content contrast only — preserve existing layout ===== */
+.app[data-theme="dark"] .prose,
+.app[data-theme="dark"] .prose p,
+.app[data-theme="dark"] .prose li,
+.app[data-theme="dark"] .prose td,
+.app[data-theme="dark"] .prose th,
+.app[data-theme="dark"] .answer-card-body,
+.app[data-theme="dark"] .saved-answer-card,
+.app[data-theme="dark"] .response-table {
+  color: #e8eefb !important;
+}
+.app[data-theme="dark"] .prose h1,
+.app[data-theme="dark"] .prose h2,
+.app[data-theme="dark"] .prose h3,
+.app[data-theme="dark"] .prose h4,
+.app[data-theme="dark"] .prose strong,
+.app[data-theme="dark"] .response-table th {
+  color: #ffffff !important;
+}
+.app[data-theme="dark"] .response-table-wrap {
+  background: #172338 !important;
+  border-color: #3b4c68 !important;
+}
+.app[data-theme="dark"] .response-table {
+  background: #172338 !important;
+  color: #e8eefb !important;
+}
+.app[data-theme="dark"] .response-table th {
+  background: #263954 !important;
+  border-color: #405572 !important;
+  color: #ffffff !important;
+}
+.app[data-theme="dark"] .response-table td {
+  background: #172338 !important;
+  border-color: #354862 !important;
+  color: #e3ebf8 !important;
+}
+.app[data-theme="dark"] .response-table tbody tr:nth-child(even) td {
+  background: #1c2b42 !important;
+}
+.app[data-theme="dark"] .inline-link,
+.app[data-theme="dark"] .prose a {
+  color: #79b8ff !important;
+  text-decoration-color: #79b8ff !important;
+}
+.app[data-theme="dark"] .inline-code,
+.app[data-theme="dark"] .prose code {
+  background: #263750 !important;
+  border-color: #435a78 !important;
+  color: #f0c879 !important;
+}
+.app[data-theme="dark"] .code-block,
+.app[data-theme="dark"] .prose pre {
+  background: #101a2a !important;
+  border-color: #354862 !important;
+  color: #e8eefb !important;
+}
+.app[data-theme="dark"] .prose pre code { color: #e8eefb !important; }
+.app[data-theme="dark"] .prose blockquote,
+.app[data-theme="dark"] .callout-note {
+  background: #1d3048 !important;
+  border-color: #456486 !important;
+  color: #dceaff !important;
+}
+.app[data-theme="dark"] .callout-tip,
+.app[data-theme="dark"] .callout-important {
+  background: #12372f !important;
+  border-color: #2c8b69 !important;
+  color: #c9f7e5 !important;
+}
+.app[data-theme="dark"] .callout-warning,
+.app[data-theme="dark"] .callout-caution {
+  background: #3a2c16 !important;
+  border-color: #a9792d !important;
+  color: #ffe4ad !important;
+}
+.app[data-theme="dark"] .text-highlight.highlight-green,
+.app[data-theme="dark"] .highlight-green {
+  background: #164b38 !important;
+  color: #a8f0ca !important;
+}
+.app[data-theme="dark"] .text-highlight.highlight-red,
+.app[data-theme="dark"] .highlight-red {
+  background: #512633 !important;
+  color: #ffbdc8 !important;
+}
+.app[data-theme="dark"] .text-highlight.highlight-blue,
+.app[data-theme="dark"] .highlight-blue {
+  background: #193f68 !important;
+  color: #b8dcff !important;
+}
+.app[data-theme="dark"] .text-highlight.highlight-amber,
+.app[data-theme="dark"] .highlight-amber {
+  background: #513b18 !important;
+  color: #ffdf9a !important;
+}
+.app[data-theme="dark"] .text-highlight.highlight-purple,
+.app[data-theme="dark"] .highlight-purple {
+  background: #402858 !important;
+  color: #e4c5ff !important;
+}
+
+/* V9 appended overrides are intentionally limited to dark-mode content colors. */
+
+
+/* ===== V10: fix invisible auth + suggested follow-up text ===== */
+/* Keep this patch deliberately scoped: no layout, spacing, or mobile changes. */
+.app[data-theme="dark"] .auth-dialog {
+  background: #17263d !important;
+  color: #edf4ff !important;
+  border-color: #344966 !important;
+}
+.app[data-theme="dark"] .auth-dialog h2,
+.app[data-theme="dark"] .auth-dialog .auth-eyebrow,
+.app[data-theme="dark"] .auth-dialog .auth-description,
+.app[data-theme="dark"] .auth-dialog .auth-form label,
+.app[data-theme="dark"] .auth-dialog .auth-switch {
+  color: #edf4ff !important;
+}
+.app[data-theme="dark"] .auth-dialog .auth-description,
+.app[data-theme="dark"] .auth-dialog .auth-switch {
+  color: #c4d2e6 !important;
+}
+.app[data-theme="dark"] .auth-dialog .auth-form input {
+  background: #243751 !important;
+  color: #ffffff !important;
+  -webkit-text-fill-color: #ffffff !important;
+  border: 1px solid #49617f !important;
+  caret-color: #ffffff !important;
+}
+.app[data-theme="dark"] .auth-dialog .auth-form input::placeholder {
+  color: #b9c8dc !important;
+  -webkit-text-fill-color: #b9c8dc !important;
+  opacity: 1 !important;
+}
+.app[data-theme="dark"] .auth-dialog .auth-submit {
+  background: #5276d8 !important;
+  color: #ffffff !important;
+  -webkit-text-fill-color: #ffffff !important;
+  border: 1px solid #6e8ce8 !important;
+}
+.app[data-theme="dark"] .auth-dialog .auth-submit:disabled {
+  background: #40577d !important;
+  color: #f0f5ff !important;
+  opacity: .85 !important;
+}
+.app[data-theme="dark"] .auth-dialog .auth-switch button {
+  background: transparent !important;
+  color: #9fc2ff !important;
+  -webkit-text-fill-color: #9fc2ff !important;
+}
+.app[data-theme="dark"] .auth-dialog .auth-close {
+  color: #edf4ff !important;
+}
+
+.app[data-theme="dark"] .follow-up-suggestions {
+  border-top-color: #344966 !important;
+}
+.app[data-theme="dark"] .follow-up-suggestions > span {
+  color: #b9c9df !important;
+}
+.app[data-theme="dark"] .follow-up-suggestions button {
+  background: #22344e !important;
+  color: #edf4ff !important;
+  -webkit-text-fill-color: #edf4ff !important;
+  border: 1px solid #405875 !important;
+}
+.app[data-theme="dark"] .follow-up-suggestions button * {
+  color: #edf4ff !important;
+  fill: currentColor !important;
+}
+.app[data-theme="dark"] .follow-up-suggestions button:hover:not(:disabled) {
+  background: #2b4262 !important;
+  color: #ffffff !important;
+  border-color: #6e91c2 !important;
+}
+.app[data-theme="dark"] .follow-up-suggestions button:focus-visible,
+.app[data-theme="dark"] .auth-dialog button:focus-visible,
+.app[data-theme="dark"] .auth-dialog input:focus-visible {
+  outline: 2px solid #91b8ff !important;
+  outline-offset: 2px !important;
+}
+
+/* Light mode keeps high-contrast text on the existing pale controls. */
+.app[data-theme="light"] .auth-dialog .auth-submit,
+.app:not([data-theme="dark"]) .auth-dialog .auth-submit {
+  color: #ffffff !important;
+}
+.app:not([data-theme="dark"]) .follow-up-suggestions button {
+  color: #34445d !important;
+  background: #f7f9fc !important;
+}
