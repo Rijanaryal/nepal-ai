@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { BlockMath, InlineMath } from "react-katex";
+import "katex/dist/katex.min.css";
 import nepalAiLogo from "../nepal-ai-logo.webp";
+import DocumentStudio from "./DocumentStudio.jsx";
 
 const STORAGE_KEY = "nepal-ai:conversations:v1";
 const KUNDALI_STORAGE_KEY = "nepal-ai:kundali-profile:v1";
@@ -859,6 +862,21 @@ function parseBlocks(text) {
       continue;
     }
 
+    if (/^(?:\$\$|\\\[)\s*$/.test(line)) {
+      flushParagraph();
+      flushQuote();
+      flushList();
+      const closing = line.startsWith("$$") ? "$$" : "\\]";
+      const mathLines = [];
+      index += 1;
+      while (index < lines.length && lines[index].trim() !== closing) {
+        mathLines.push(lines[index]);
+        index += 1;
+      }
+      blocks.push({ type: "math", expression: mathLines.join("\n") });
+      continue;
+    }
+
     const heading = line.match(/^(#{1,3})\s+(.+)$/);
     if (heading) {
       flushParagraph();
@@ -931,14 +949,115 @@ function parseBlocks(text) {
   return blocks;
 }
 
+function readMathGroup(source, start) {
+  if (source[start] !== "{") return null;
+  let depth = 0;
+  for (let i = start; i < source.length; i += 1) {
+    if (source[i] === "{") depth += 1;
+    if (source[i] === "}") depth -= 1;
+    if (depth === 0) return { value: source.slice(start + 1, i), end: i + 1 };
+  }
+  return null;
+}
+
+const MATH_SYMBOLS = {
+  "\\times": "×", "\\cdot": "·", "\\div": "÷", "\\pm": "±",
+  "\\leq": "≤", "\\le": "≤", "\\geq": "≥", "\\ge": "≥",
+  "\\neq": "≠", "\\approx": "≈", "\\rightarrow": "→", "\\to": "→",
+  "\\infty": "∞", "\\pi": "π", "\\theta": "θ", "\\alpha": "α",
+  "\\beta": "β", "\\gamma": "γ", "\\Delta": "Δ", "\\sum": "∑",
+  "\\int": "∫", "\\sqrt": "√", "\\therefore": "∴", "\\in": "∈",
+  "\\notin": "∉", "\\cup": "∪", "\\cap": "∩", "\\perp": "⊥",
+  "\\angle": "∠", "\\degree": "°", "\\partial": "∂", "\\nabla": "∇",
+  "\\mu": "μ", "\\sigma": "σ", "\\lambda": "λ", "\\omega": "ω",
+  "\\Omega": "Ω", "\\phi": "φ", "\\rightarrow": "→", "\\leftarrow": "←",
+};
+
+function renderMathContent(source, key, depth = 0) {
+  if (depth > 8) return source;
+  const nodes = [];
+  let plain = "";
+  let i = 0;
+  const flush = () => { if (plain) { nodes.push(plain); plain = ""; } };
+  while (i < source.length) {
+    const command = source.slice(i).match(/^\\(frac|dfrac|tfrac|sqrt|text|mathrm|mathbf|times|cdot|div|pm|leq|le|geq|ge|neq|approx|rightarrow|to|infty|pi|theta|alpha|beta|gamma|Delta|sum|int|therefore|in|notin|cup|cap|perp|angle|degree|partial|nabla|mu|sigma|lambda|omega|Omega|phi|leftarrow)(?=\s|\{|$)/);
+    if (command) {
+      const name = command[1];
+      let cursor = i + command[0].length;
+      if (["frac", "dfrac", "tfrac"].includes(name)) {
+        const numerator = readMathGroup(source, cursor);
+        const denominator = numerator && readMathGroup(source, numerator.end);
+        if (numerator && denominator) {
+          flush();
+          nodes.push(<span className="math-frac" key={`${key}-f${i}`}><span className="math-num">{renderMathContent(numerator.value, `${key}-n${i}`, depth + 1)}</span><span className="math-den">{renderMathContent(denominator.value, `${key}-d${i}`, depth + 1)}</span></span>);
+          i = denominator.end; continue;
+        }
+      }
+      if (["sqrt", "text", "mathrm", "mathbf"].includes(name)) {
+        const group = readMathGroup(source, cursor);
+        if (group) {
+          flush();
+          const inner = renderMathContent(group.value, `${key}-g${i}`, depth + 1);
+          nodes.push(name === "sqrt" ? <span className="math-root" key={`${key}-r${i}`}><span className="math-root-symbol">√</span><span className="math-root-content">{inner}</span></span> : <span key={`${key}-t${i}`} className={name === "mathbf" ? "math-bold" : "math-text"}>{inner}</span>);
+          i = group.end; continue;
+        }
+      }
+      const symbol = MATH_SYMBOLS[`\\${name}`];
+      if (symbol) { flush(); nodes.push(<span key={`${key}-s${i}`}>{symbol}</span>); i += command[0].length; continue; }
+    }
+    if (source[i] === "^" || source[i] === "_") {
+      const marker = source[i];
+      let value = ""; let end = i + 1;
+      if (source[end] === "{") { const group = readMathGroup(source, end); if (group) { value = group.value; end = group.end; } }
+      else if (end < source.length) { value = source[end]; end += 1; }
+      if (value) { flush(); const Tag = marker === "^" ? "sup" : "sub"; nodes.push(<Tag key={`${key}-${marker}${i}`}>{renderMathContent(value, `${key}-p${i}`, depth + 1)}</Tag>); i = end; continue; }
+    }
+    if (source[i] === "{" || source[i] === "}") { i += 1; continue; }
+    plain += source[i]; i += 1;
+  }
+  flush();
+  return nodes;
+}
+
 function renderInline(text, key) {
   const pattern =
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[(?:green|red|blue|amber|purple):[^\]]+\]|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\d{1,2}\])/g;
+    /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+\$|\\begin\{(?:matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|cases|aligned|array)\}[\s\S]*?\\end\{(?:matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|cases|aligned|array)\}|\\(?:dfrac|tfrac|frac)\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}|`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[(?:green|red|blue|amber|purple):[^\]]+\]|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\d{1,2}\])/g;
 
   return text.split(pattern).filter((part) => part !== undefined).map((part, i) => {
     if (!part) return null;
     const k = `${key}-${i}`;
 
+    if (
+      part.startsWith("$$") ||
+      part.startsWith("\\[") ||
+      part.startsWith("\\(") ||
+      (part.startsWith("$") && part.endsWith("$")) ||
+      /^\\(?:dfrac|tfrac|frac)\{/.test(part) ||
+      /^\\begin\{(?:matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|cases|aligned|array)\}/.test(part)
+    ) {
+      const display =
+        part.startsWith("$$") ||
+        part.startsWith("\\[") ||
+        /^\\begin\{/.test(part);
+      const expression = part.startsWith("$$")
+        ? part.slice(2, -2)
+        : part.startsWith("\\[")
+          ? part.slice(2, -2)
+          : part.startsWith("\\(")
+            ? part.slice(2, -2)
+            : part.startsWith("$")
+              ? part.slice(1, -1)
+              : part;
+      return display ? (
+        <div key={k} className="math-display">
+          <BlockMath math={expression.trim()} errorColor="#b42332" />
+        </div>
+      ) : (
+        <span key={k} className="math-inline">
+          <InlineMath math={expression.trim()} errorColor="#b42332" />
+        </span>
+      );
+    }
     if (part.startsWith("`")) {
       return <code key={k} className="inline-code">{part.slice(1, -1)}</code>;
     }
@@ -994,6 +1113,14 @@ function renderCallout(lines, key) {
 
 function Prose({ text }) {
   return parseBlocks(text).map((block, i) => {
+    if (block.type === "math") {
+      return (
+        <div key={i} className="math-display">
+          <BlockMath math={block.expression.trim()} errorColor="#b42332" />
+        </div>
+      );
+    }
+
     if (block.type === "h") {
       const Tag = ["h1", "h2", "h3"][block.level - 1] ?? "h3";
       return <Tag key={i}>{renderInline(block.text, `h${i}`)}</Tag>;
@@ -2792,6 +2919,7 @@ export default function App() {
   const [horoscopeOpen, setHoroscopeOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [documentStudioOpen, setDocumentStudioOpen] = useState(false);
   const [kundaliBusy, setKundaliBusy] = useState(false);
   const [horoscopeBusy, setHoroscopeBusy] = useState(false);
   const [filter, setFilter] = useState("");
@@ -2831,6 +2959,14 @@ export default function App() {
   const messages = active?.messages ?? [];
   const pending = pendingFor !== null;
   const text = UI_TEXT[language];
+  const accountName = (user?.name || user?.email?.split("@")[0] || "").trim();
+  const accountShortName = accountName.split(/\s+/)[0] || "";
+  const accountInitials = accountName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || "")
+    .join("");
   const sidebarExpanded = isMobileLayout ? sidebarOpen : !sidebarCollapsed;
   const mobileDrawerActive = isMobileLayout && sidebarOpen;
   const markFeedbackPrompted = useCallback((conversationId) => {
@@ -3905,8 +4041,20 @@ export default function App() {
           ))}
         </nav>
 
-        <footer className="sidebar-foot">
-          <span>{text.createdBy}</span>
+        <footer className={`sidebar-foot ${user ? "has-account" : ""}`}>
+          <span className="sidebar-founder">Founded by Rijan Aryal</span>
+          {user && (
+            <div
+              className="sidebar-account"
+              title={accountName || user.email || "Signed in"}
+              aria-label={`Signed in as ${accountName || user.email || "user"}`}
+            >
+              <span className="sidebar-account-avatar" aria-hidden="true">
+                {accountInitials || "U"}
+              </span>
+              <span className="sidebar-account-name">{accountShortName || "Account"}</span>
+            </div>
+          )}
         </footer>
       </aside>
 
@@ -4026,6 +4174,20 @@ export default function App() {
                   <option value="creative">{text.creativeStyle}</option>
                 </select>
               </label>
+              <button
+                type="button"
+                className="workspace-toggle document-studio-trigger"
+                onClick={() => {
+                  setKnowledgeOpen(false);
+                  setKundaliOpen(false);
+                  setHoroscopeOpen(false);
+                  setWorkspaceOpen(false);
+                  setDocumentStudioOpen(true);
+                  setMobileControlsOpen(false);
+                }}
+              >
+                ✦ Create files
+              </button>
               <button
                 type="button"
                 className={`workspace-toggle ${workspaceOpen ? "is-active" : ""}`}
@@ -4285,6 +4447,9 @@ export default function App() {
           </div>
         )}
       </main>
+      {documentStudioOpen && (
+        <DocumentStudio theme={theme} onClose={() => setDocumentStudioOpen(false)} />
+      )}
       {authDialogOpen && (
         <AuthDialog
           language={language}

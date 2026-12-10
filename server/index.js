@@ -1241,6 +1241,94 @@ You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
   }
 );
 
+// AI document and presentation generation for Document Studio
+app.post(
+  "/api/documents/generate",
+  rateLimit({ windowMs: 60 * 1000, limit: 8, standardHeaders: "draft-8", legacyHeaders: false }),
+  express.json({ limit: "1mb" }),
+  async (request, response) => {
+    const { prompt, type = "pdf", tone = "Professional and clear", length = "Detailed" } = request.body ?? {};
+    if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 5000) {
+      return response.status(400).json({ error: "Enter a topic of up to 5,000 characters." });
+    }
+    if (!["pdf", "docx", "pptx"].includes(type)) {
+      return response.status(400).json({ error: "Choose PDF, Word, or PowerPoint format." });
+    }
+    if (!process.env.GROQ_API_KEY) {
+      return response.status(503).json({ error: "AI generation is not configured. Add GROQ_API_KEY to the server environment." });
+    }
+
+    const sectionGuidance = type === "pptx"
+      ? "Create 8 to 14 presentation sections. Each section becomes one editable slide: a concise heading, a short explanatory body, and up to 5 crisp bullets. Include a strong opening slide and a logical progression."
+      : "Create 7 to 12 substantial, well-organized sections with useful headings, detailed explanatory body text, and optional supporting bullets. For long academic or professional assignments, provide meaningful depth rather than a brief outline.";
+    const systemPrompt = `You are the content-generation engine inside NEPAL AI Document Studio. Your task is to write the document content as structured data; the NEPAL AI application itself creates and downloads the PDF, DOCX, or PPTX file. Never tell the user that you cannot create, attach, export, or provide downloadable files. Never refuse a normal document, report, assignment, proposal, or presentation request. Do not discuss your inability to create files. Instead, produce the requested content in the JSON structure below. ${sectionGuidance}
+Return ONLY valid JSON with this exact shape: {"title":"string","subtitle":"string","sections":[{"heading":"string","body":"string","bullets":["string"]}],"conclusion":"string"}.
+Requested output format: ${type.toUpperCase()}. Requested tone: ${String(tone).slice(0, 80)}. Detail level: ${String(length).slice(0, 40)}. Follow the user's requested scope and length as closely as possible. Do not include markdown fences or extra keys. Do not invent citations, statistics, quotations, research findings, case studies, or sources. Clearly label hypothetical examples and proposed research methods; never present hypothetical data as collected results. If facts are uncertain or current data is required, qualify the content rather than fabricating. Use plain text in body fields. Keep the document title relevant and professional. For Nepali-language requests, write naturally in Nepali.`;
+
+    try {
+      const groqResponse = await fetch(groqApiUrl, {
+        method: "POST",
+        signal: AbortSignal.timeout(groqTimeoutMs),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: groqModel,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: prompt.trim() },
+          ],
+          temperature: 0.55,
+          max_completion_tokens: type === "pptx" ? 5000 : 7000,
+          response_format: { type: "json_object" },
+        }),
+      });
+      if (!groqResponse.ok) {
+        const details = await groqResponse.text();
+        console.error("DOCUMENT GENERATION GROQ ERROR:", groqResponse.status, details.slice(0, 1200));
+        if (groqResponse.status === 429) {
+          return response.status(503).json({ error: "AI usage is temporarily limited. Please try again shortly." });
+        }
+        return response.status(502).json({ error: "The AI service could not generate this document. Please try again." });
+      }
+      const payload = await groqResponse.json();
+      const raw = payload?.choices?.[0]?.message?.content;
+      if (typeof raw !== "string" || !raw.trim()) {
+        return response.status(502).json({ error: "The AI service returned an empty document. Please try again." });
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
+      } catch {
+        console.error("DOCUMENT GENERATION INVALID JSON:", raw.slice(0, 1200));
+        return response.status(502).json({ error: "The AI returned an invalid document structure. Please generate it again." });
+      }
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.sections) || parsed.sections.length === 0) {
+        console.error("DOCUMENT GENERATION INCOMPLETE STRUCTURE:", raw.slice(0, 1200));
+        return response.status(502).json({ error: "The AI did not return usable document sections. Please try generating again." });
+      }
+      const document = {
+        title: String(parsed.title || "Untitled document").slice(0, 180),
+        subtitle: String(parsed.subtitle || "").slice(0, 300),
+        sections: parsed.sections.slice(0, 18).map((section) => ({
+          heading: String(section?.heading || "Section").slice(0, 180),
+          body: String(section?.body || "").slice(0, 12000),
+          bullets: Array.isArray(section?.bullets) ? section.bullets.slice(0, 12).map((item) => String(item).slice(0, 500)) : [],
+        })),
+        conclusion: String(parsed.conclusion || "").slice(0, 5000),
+      };
+      return response.json({ document });
+    } catch (error) {
+      const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      console.error("DOCUMENT GENERATION FAILED:", error);
+      return response.status(timedOut ? 504 : 502).json({
+        error: timedOut ? "Document generation took too long. Please try again." : "Could not connect to the AI service. Please try again.",
+      });
+    }
+  },
+);
+
 app.use("/api", (_request, response) => {
   response.status(404).json({ error: "API route not found." });
 });

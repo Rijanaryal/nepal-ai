@@ -7689,3 +7689,409 @@ body { overflow:hidden; }
   .app .topbar .status,
   .app .topbar .status-pill { padding-inline:5px !important; font-size:9px !important; }
 }
+
+/* ===== Final focused mobile/sidebar fixes ===== */
+.sidebar {
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+
+.sidebar-foot {
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.sidebar-founder {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.sidebar-account {
+  max-width: 100%;
+}
+.sidebar-account-name {
+  max-width: 180px;
+}
+
+/* Keep drawer text readable regardless of older light-theme component rules. */
+.app[data-theme="dark"] > .sidebar {
+  color: #edf3ff !important;
+  background: #101b2d !important;
+  border-right-color: rgba(220,232,255,.16) !important;
+}
+.app[data-theme="dark"] > .sidebar .brand-name,
+.app[data-theme="dark"] > .sidebar .sidebar-nav button,
+.app[data-theme="dark"] > .sidebar .history-open,
+.app[data-theme="dark"] > .sidebar .sidebar-account-name {
+  color: #edf3ff !important;
+}
+.app[data-theme="dark"] > .sidebar .brand-sub,
+.app[data-theme="dark"] > .sidebar .history-label,
+.app[data-theme="dark"] > .sidebar .history-empty,
+.app[data-theme="dark"] > .sidebar .sidebar-founder {
+  color: #aebed7 !important;
+}
+.app[data-theme="dark"] > .sidebar .search-field,
+.app[data-theme="dark"] > .sidebar .sidebar-feature {
+  color: #edf3ff !important;
+  background: #1a2a43 !important;
+  border-color: rgba(220,232,255,.18) !important;
+}
+.app[data-theme="dark"] > .sidebar .search-field input,
+.app[data-theme="dark"] > .sidebar .sidebar-feature strong,
+.app[data-theme="dark"] > .sidebar .sidebar-feature small {
+  color: #edf3ff !important;
+}
+.app[data-theme="dark"] > .sidebar .sidebar-nav button:hover,
+.app[data-theme="dark"] > .sidebar .history-item:hover {
+  color: #fff !important;
+  background: rgba(220,232,255,.09) !important;
+}
+.app[data-theme="dark"] > .sidebar .history-item.is-active {
+  background: rgba(178,15,53,.22) !important;
+}
+.app[data-theme="dark"] > .sidebar .history-item.is-active .history-open {
+  color: #ffb6c5 !important;
+}
+.app[data-theme="dark"] > .sidebar .sidebar-foot {
+  border-top-color: rgba(220,232,255,.16) !important;
+}
+
+/* The message field itself stays borderless; only the surrounding composer is surfaced. */
+.app .composer textarea,
+.app .composer textarea:focus,
+.app .composer textarea:focus-visible {
+  border: 0 !important;
+  outline: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+/* Reliable tap targets and a genuinely scrollable drawer on phones. */
+@media (max-width: 900px) {
+  .app > .sidebar {
+    z-index: 60 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    padding-top: max(14px, env(safe-area-inset-top)) !important;
+    padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior-y: contain !important;
+    -webkit-overflow-scrolling: touch !important;
+    touch-action: pan-y !important;
+  }
+  .app > .sidebar .history {
+    flex: 0 0 auto !important;
+    min-height: 90px !important;
+    max-height: min(38dvh, 320px) !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+  .app > .sidebar .sidebar-nav button,
+  .app > .sidebar .new-chat,
+  .app > .sidebar .sidebar-feature,
+  .app > .sidebar .history-open,
+  .app > .sidebar .drawer-close,
+  .app .topbar .sidebar-toggle,
+  .app .topbar .auth-trigger,
+  .app .topbar .mobile-controls-toggle {
+    min-height: 44px !important;
+    touch-action: manipulation;
+  }
+  .app > .sidebar .drawer-close,
+  .app .topbar .sidebar-toggle {
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px !important;
+    display: grid !important;
+    place-items: center !important;
+    pointer-events: auto !important;
+  }
+  .app .topbar {
+    position: relative !important;
+    z-index: 30 !important;
+    flex-shrink: 0 !important;
+  }
+  .app .scrim {
+    z-index: 50 !important;
+  }
+  .app > .sidebar.is-open {
+    transform: translateX(0) !important;
+  }
+  .app > .sidebar .sidebar-foot {
+    display: flex !important;
+    flex: 0 0 auto !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px 12px !important;
+    width: 100% !important;
+    margin-top: 10px !important;
+    padding: 12px 8px max(8px, env(safe-area-inset-bottom)) !important;
+    border-top: 1px solid var(--line) !important;
+    background: transparent !important;
+  }
+  .app > .sidebar .sidebar-account {
+    display: inline-flex !important;
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    align-items: center !important;
+  }
+  .app > .sidebar .sidebar-account-name {
+    display: inline-block !important;
+    max-width: 120px !important;
+  }
+}
+
+@media (max-width: 700px) {
+  .app .topbar {
+    gap: 8px !important;
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+  }
+  .app .topbar-title {
+    min-width: 0 !important;
+    font-size: 12px !important;
+  }
+  .app .mobile-header-brand {
+    min-width: 0 !important;
+    gap: 6px !important;
+  }
+  .app .mobile-header-brand span {
+    font-size: 12px !important;
+    white-space: nowrap !important;
+  }
+  .app .scroll,
+  .app .scroll.scroll-home {
+    min-height: 0 !important;
+    overscroll-behavior-y: contain !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+  .app .thread {
+    padding-left: 14px !important;
+    padding-right: 14px !important;
+  }
+  .app .composer-wrap {
+    padding: 7px 10px max(9px, env(safe-area-inset-bottom)) !important;
+  }
+  .app .composer {
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 8px 9px !important;
+    border-radius: 18px !important;
+  }
+  .app .composer-row {
+    gap: 4px !important;
+    align-items: center !important;
+  }
+  .app .composer textarea {
+    min-width: 0 !important;
+    min-height: 42px !important;
+    max-height: 132px !important;
+    padding: 9px 3px !important;
+    font-size: 16px !important;
+  }
+  .app .composer .attach-btn,
+  .app .composer .send-btn {
+    flex: 0 0 42px !important;
+    width: 42px !important;
+    height: 42px !important;
+    min-width: 42px !important;
+    min-height: 42px !important;
+  }
+  .app .composer-foot {
+    flex-wrap: wrap !important;
+    gap: 7px !important;
+    margin-top: 7px !important;
+  }
+  .app .composer .toggle {
+    min-height: 34px !important;
+    padding: 6px 9px !important;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app > .sidebar,
+  .app > .sidebar .sidebar-nav button,
+  .app .topbar .sidebar-toggle {
+    transition: transform .24s ease, background-color .18s ease, color .18s ease !important;
+  }
+}
+
+
+/* ===== Focused fixes: KaTeX layout, reliable sidebar toggle, Workspace contrast ===== */
+
+/* KaTeX owns mathematical layout; keep long equations usable on narrow screens. */
+.app .prose .math-display {
+  display: block;
+  max-width: 100%;
+  margin: 1rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0.15rem;
+  text-align: center;
+  -webkit-overflow-scrolling: touch;
+}
+.app .prose .math-display .katex-display {
+  margin: 0;
+  text-align: center;
+}
+.app .prose .math-inline {
+  display: inline;
+  white-space: normal;
+}
+.app .prose .katex {
+  max-width: 100%;
+  font-size: 1.04em;
+}
+.app .prose .math-display .katex {
+  font-size: 1.08em;
+}
+
+/* Keep the menu control above adjacent panels and give it a reliable hit area. */
+.app .topbar {
+  position: relative;
+  z-index: 90;
+  isolation: isolate;
+}
+.app .topbar .sidebar-toggle {
+  position: relative;
+  z-index: 100;
+  display: grid !important;
+  flex: 0 0 44px !important;
+  width: 44px !important;
+  min-width: 44px !important;
+  height: 44px !important;
+  min-height: 44px !important;
+  place-items: center;
+  padding: 0;
+  pointer-events: auto !important;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+.app .topbar .sidebar-toggle svg {
+  pointer-events: none;
+}
+@media (min-width: 901px) {
+  .app.is-sidebar-collapsed .main,
+  .app.is-sidebar-collapsed .main .topbar {
+    min-width: 0;
+  }
+  .app.is-sidebar-collapsed .main .topbar .sidebar-toggle {
+    visibility: visible !important;
+    opacity: 1 !important;
+  }
+}
+
+/* Workspace dark mode: override legacy hard-coded light palette without changing light mode. */
+.app[data-theme="dark"] .artifact-workspace {
+  background: #111d30 !important;
+  color: #edf3ff !important;
+  border-color: #344761 !important;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .42);
+}
+.app[data-theme="dark"] .artifact-workspace-head {
+  background: #17263d !important;
+  border-bottom-color: #344761 !important;
+}
+.app[data-theme="dark"] .artifact-workspace-head strong,
+.app[data-theme="dark"] .artifact-workspace-head small,
+.app[data-theme="dark"] .artifact-editor-toolbar,
+.app[data-theme="dark"] .artifact-editor-toolbar label,
+.app[data-theme="dark"] .artifact-editor-toolbar label span,
+.app[data-theme="dark"] .artifact-save-status,
+.app[data-theme="dark"] .artifact-empty h2,
+.app[data-theme="dark"] .artifact-empty p {
+  color: #e7efff !important;
+}
+.app[data-theme="dark"] .artifact-workspace-head small,
+.app[data-theme="dark"] .artifact-save-status,
+.app[data-theme="dark"] .artifact-empty p {
+  color: #bdcbe2 !important;
+}
+.app[data-theme="dark"] .artifact-list {
+  background: #0d1829 !important;
+  border-right-color: #344761 !important;
+}
+.app[data-theme="dark"] .artifact-list-item {
+  background: transparent !important;
+  color: #dce7fa !important;
+}
+.app[data-theme="dark"] .artifact-list-item span {
+  color: #edf3ff !important;
+}
+.app[data-theme="dark"] .artifact-list-item small {
+  color: #b4c4dc !important;
+}
+.app[data-theme="dark"] .artifact-list-item:hover {
+  background: #1b2d47 !important;
+  color: #ffffff !important;
+}
+.app[data-theme="dark"] .artifact-list-item.is-active {
+  background: #263d5d !important;
+  color: #ffffff !important;
+  box-shadow: inset 3px 0 0 #82b4ff;
+}
+.app[data-theme="dark"] .artifact-new {
+  background: #b91f43 !important;
+  color: #ffffff !important;
+}
+.app[data-theme="dark"] .artifact-new:hover {
+  background: #d12b50 !important;
+  color: #ffffff !important;
+}
+.app[data-theme="dark"] .artifact-editor {
+  background: #111d30 !important;
+}
+.app[data-theme="dark"] .artifact-editor-toolbar .ghost-btn,
+.app[data-theme="dark"] .artifact-workspace .icon-btn {
+  background: #20324c !important;
+  color: #edf3ff !important;
+  border-color: #435a78 !important;
+}
+.app[data-theme="dark"] .artifact-editor-toolbar .ghost-btn:hover,
+.app[data-theme="dark"] .artifact-workspace .icon-btn:hover {
+  background: #2b4262 !important;
+  color: #ffffff !important;
+}
+.app[data-theme="dark"] .artifact-title-input,
+.app[data-theme="dark"] .artifact-content-input,
+.app[data-theme="dark"] .artifact-editor select,
+.app[data-theme="dark"] .artifact-workspace input,
+.app[data-theme="dark"] .artifact-workspace textarea,
+.app[data-theme="dark"] .artifact-workspace select {
+  background: #0b1626 !important;
+  color: #f0f5ff !important;
+  border: 1px solid #435a78 !important;
+  caret-color: #ffffff;
+}
+.app[data-theme="dark"] .artifact-workspace input::placeholder,
+.app[data-theme="dark"] .artifact-workspace textarea::placeholder {
+  color: #a8bad3 !important;
+  opacity: 1;
+}
+.app[data-theme="dark"] .artifact-workspace select option {
+  background: #111d30;
+  color: #f0f5ff;
+}
+.app[data-theme="dark"] .artifact-title-input:focus,
+.app[data-theme="dark"] .artifact-content-input:focus,
+.app[data-theme="dark"] .artifact-workspace select:focus {
+  outline: 2px solid #82b4ff;
+  outline-offset: 1px;
+  border-color: #82b4ff !important;
+}
+.app[data-theme="dark"] .artifact-workspace button:focus-visible {
+  outline: 2px solid #9bc5ff;
+  outline-offset: 2px;
+}
