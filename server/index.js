@@ -12,6 +12,8 @@ import { promisify } from "node:util";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import pg from "pg";
+import { installBillingAddon } from "./addons/billing-addon.js";
+import { installTuNoticeRoutes, getLatestTuNotices, buildTuNoticeSystemContext } from "./addons/tu-notices-addon.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
@@ -381,6 +383,25 @@ async function ensureAuthTables(pool) {
       );
       CREATE INDEX IF NOT EXISTS app_sessions_user_id_idx
         ON app_sessions (user_id);
+      CREATE TABLE IF NOT EXISTS nai_chat_conversations (
+        id UUID PRIMARY KEY,
+        user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL DEFAULT 'New conversation',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS nai_chat_conversations_user_updated_idx
+        ON nai_chat_conversations (user_id, updated_at DESC);
+      CREATE TABLE IF NOT EXISTS nai_chat_messages (
+        id UUID PRIMARY KEY,
+        conversation_id UUID NOT NULL REFERENCES nai_chat_conversations(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+        content TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb
+      );
+      CREATE INDEX IF NOT EXISTS nai_chat_messages_conversation_created_idx
+        ON nai_chat_messages (conversation_id, created_at ASC);
     `).catch((error) => {
       databaseSetup = null;
       throw error;
@@ -584,6 +605,143 @@ app.post("/api/auth/logout", async (request, response) => {
   return response.json({ user: null });
 });
 
+// Account-scoped chat history. Every query is tied to the verified session user.
+async function getChatHistoryUser(request, pool) {
+  const token = readSessionCookie(request);
+  if (!token) return null;
+  const result = await pool.query(
+    `SELECT u.id, u.email, u.name
+     FROM app_sessions s JOIN app_users u ON u.id = s.user_id
+     WHERE s.token_hash = $1 AND s.expires_at > NOW()`,
+    [hashSessionToken(token)],
+  );
+  return result.rows[0] ?? null;
+}
+
+app.get("/api/chat/history", async (request, response) => {
+  const pool = getDatabasePool();
+  if (!pool) return accountServiceUnavailable(response, null, "chat_history");
+  try {
+    await ensureAuthTables(pool);
+    const user = await getChatHistoryUser(request, pool);
+    if (!user) return response.status(401).json({ error: "Please log in to view chat history." });
+    const result = await pool.query(
+      `SELECT c.id, c.title, c.updated_at,
+              COALESCE(json_agg(json_build_object(
+                'id', m.id, 'role', m.role, 'content', m.content,
+                'at', (EXTRACT(EPOCH FROM m.created_at) * 1000)::bigint,
+                'metadata', m.metadata
+              ) ORDER BY m.created_at) FILTER (WHERE m.id IS NOT NULL), '[]'::json) AS messages
+       FROM nai_chat_conversations c
+       LEFT JOIN nai_chat_messages m ON m.conversation_id = c.id
+       WHERE c.user_id = $1
+       GROUP BY c.id
+       ORDER BY c.updated_at DESC LIMIT 40`,
+      [user.id],
+    );
+    const conversations = result.rows.map((row) => ({
+      id: row.id, title: row.title,
+      updatedAt: new Date(row.updated_at).getTime(),
+      messages: row.messages.map((message) => ({
+        id: message.id, role: message.role, content: message.content,
+        at: Number(message.at), ...(message.metadata || {}),
+      })),
+    }));
+    return response.json({ conversations });
+  } catch (error) {
+    return accountServiceUnavailable(response, error, "chat_history");
+  }
+});
+
+app.post("/api/chat/history/sync", express.json({ limit: "2mb" }), async (request, response) => {
+  const pool = getDatabasePool();
+  if (!pool) return accountServiceUnavailable(response, null, "chat_history_sync");
+  const conversations = request.body?.conversations;
+  if (!Array.isArray(conversations) || conversations.length > 40) {
+    return response.status(400).json({ error: "Invalid conversation history." });
+  }
+  try {
+    await ensureAuthTables(pool);
+    const user = await getChatHistoryUser(request, pool);
+    if (!user) return response.status(401).json({ error: "Please log in to save chat history." });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      for (const conversation of conversations) {
+        if (!conversation || !/^[0-9a-f-]{36}$/i.test(String(conversation.id || "")) || !Array.isArray(conversation.messages)) continue;
+        const title = String(conversation.title || "New conversation").slice(0, 180);
+        await client.query(
+          `INSERT INTO nai_chat_conversations (id, user_id, title, updated_at)
+           VALUES ($1, $2, $3, NOW())
+           ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, updated_at = NOW()
+           WHERE nai_chat_conversations.user_id = EXCLUDED.user_id`,
+          [conversation.id, user.id, title],
+        );
+        const owner = await client.query(
+          "SELECT 1 FROM nai_chat_conversations WHERE id = $1 AND user_id = $2",
+          [conversation.id, user.id],
+        );
+        if (!owner.rowCount) continue;
+        for (const message of conversation.messages.slice(-80)) {
+          if (!message || !/^[0-9a-f-]{36}$/i.test(String(message.id || "")) || !["user", "assistant"].includes(message.role) || typeof message.content !== "string") continue;
+          const content = message.content.slice(0, 30000);
+          const metadata = {};
+          if (message.sources) metadata.sources = message.sources;
+          if (message.search) metadata.search = message.search;
+          if (message.answerMode) metadata.answerMode = message.answerMode;
+          if (message.confidence) metadata.confidence = message.confidence;
+          if (message.followUps) metadata.followUps = message.followUps;
+          if (message.concepts) metadata.concepts = message.concepts;
+          if (message.connections) metadata.connections = message.connections;
+          if (message.timeline) metadata.timeline = message.timeline;
+          await client.query(
+            `INSERT INTO nai_chat_messages (id, conversation_id, role, content, created_at, metadata)
+             VALUES ($1, $2, $3, $4, to_timestamp($5 / 1000.0), $6::jsonb)
+             ON CONFLICT (id) DO NOTHING`,
+            [message.id, conversation.id, message.role, content, Number(message.at) || Date.now(), JSON.stringify(metadata)],
+          );
+        }
+        const retainedMessageIds = conversation.messages.slice(-80)
+          .map((message) => message?.id)
+          .filter((id) => /^[0-9a-f-]{36}$/i.test(String(id || "")));
+        await client.query(
+          `DELETE FROM nai_chat_messages
+           WHERE conversation_id = $1 AND NOT (id = ANY($2::uuid[]))`,
+          [conversation.id, retainedMessageIds],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    return response.json({ saved: true });
+  } catch (error) {
+    return accountServiceUnavailable(response, error, "chat_history_sync");
+  }
+});
+
+app.delete("/api/chat/history/:id", async (request, response) => {
+  const pool = getDatabasePool();
+  if (!pool) return accountServiceUnavailable(response, null, "chat_history_delete");
+  if (!/^[0-9a-f-]{36}$/i.test(String(request.params.id || ""))) return response.status(400).json({ error: "Invalid conversation ID." });
+  try {
+    await ensureAuthTables(pool);
+    const user = await getChatHistoryUser(request, pool);
+    if (!user) return response.status(401).json({ error: "Please log in." });
+    const result = await pool.query("DELETE FROM nai_chat_conversations WHERE id = $1 AND user_id = $2", [request.params.id, user.id]);
+    return response.json({ deleted: result.rowCount > 0 });
+  } catch (error) {
+    return accountServiceUnavailable(response, error, "chat_history_delete");
+  }
+});
+
+// Additive billing and official TU notice routes. Reuses the existing PostgreSQL pool.
+const billingAddon = installBillingAddon(app, { getDatabasePool, ensureAuthTables, readSessionCookie, hashSessionToken });
+installTuNoticeRoutes(app);
+
 // Groq API health check
 app.get("/api/health", (_request, response) => {
   response.json({
@@ -755,13 +913,12 @@ app.post(
       kundaliProfile !== undefined &&
       kundaliProfile !== null;
     const latestQuestion = messages[messages.length - 1].content.trim();
+    const isTuNoticeQuestion = /\b(?:tu|tribhuvan|amrit campus|patan multiple campus|pmc|notice|notices|exam routine|admission|result)\b|सूचना|परीक्षा|भर्ना|नतिजा/i.test(latestQuestion);
     const answerMode = classifyAnswerMode(latestQuestion);
     const automaticSearch =
-      !search &&
-      !translation &&
-      !kundaliTask &&
+      !search && !translation && !kundaliTask && !isTuNoticeQuestion &&
       isLiveDataQuestion(latestQuestion);
-    const shouldSearch = Boolean(search) || automaticSearch;
+    const shouldSearch = !isTuNoticeQuestion && (Boolean(search) || automaticSearch);
 
     if (
       validatedImages.length > 0 &&
@@ -787,6 +944,44 @@ app.post(
           "Groq is not configured. Add GROQ_API_KEY to your .env file and restart the API server.",
       });
     }
+
+    // Resolve the signed-in user's plan. Free users can chat normally without
+    // a daily message cap; advanced work is reserved for paid memberships.
+    const advancedTaskPatterns = [
+      /\bdeep research\b/i,
+      /\bcomprehensive research\b/i,
+      /\bmarket research report\b/i,
+      /\bfull[- ]stack (?:app|application|website|platform)\b/i,
+      /\b(build|create|develop|design) (?:an? )?(?:entire|complete|full) (?:app|application|website|platform|system|software)\b/i,
+      /\b(entire|complete|full) (?:source code|project|application|website|software)\b/i,
+      /\b(10|ten|20|twenty)[- ]slide (?:presentation|ppt)\b/i,
+      /\b(create|make|generate|prepare) (?:a )?(?:complete|professional|detailed) (?:business plan|research report|thesis|dissertation|investment memo)\b/i,
+      /\bcomplex (?:algorithm|architecture|system design|data analysis)\b/i,
+    ];
+    const isAdvancedTask = advancedTaskPatterns.some((pattern) => pattern.test(latestQuestion));
+
+    let billingProfile;
+    let billingUsage;
+    try {
+      billingProfile = await billingAddon.getChatProfile(request);
+      if (billingProfile.plan.id === "free" && isAdvancedTask) {
+        return response.status(403).json({
+          code: "UPGRADE_REQUIRED",
+          error: "This is an advanced task available with Premium, Pro or Ultimate. Upgrade your NEPAL AI plan to continue. Basic conversations remain free and unlimited.",
+          plan: "free",
+          requiredPlan: "premium",
+        });
+      }
+      billingUsage = await billingAddon.consumeChatMessage(request);
+    } catch (error) {
+      console.error("SUBSCRIPTION USAGE CHECK FAILED:", error);
+      return response.status(503).json({ error: "Could not verify your NEPAL AI usage. Please try again." });
+    }
+    if (!billingUsage.ok) {
+      return response.status(429).json({ code: "DAILY_LIMIT_REACHED", error: `You have used your ${billingUsage.plan.dailyMessages} daily messages. Upgrade your plan for a higher limit.`, plan: billingUsage.plan.id, limit: billingUsage.limit, remaining: 0 });
+    }
+    const tuNotices = isTuNoticeQuestion ? await getLatestTuNotices() : [];
+    const tuNoticeContext = buildTuNoticeSystemContext(tuNotices);
 
     const selectedModel =
       validatedImages.length > 0 ? visionModel : groqModel;
@@ -986,6 +1181,8 @@ IDENTITY RULES:
 
 You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
 
+        `SUBSCRIPTION RESPONSE STYLE (${billingProfile.plan.name}): ${billingProfile.plan.style}`,
+        ...(tuNoticeContext ? [tuNoticeContext] : []),
         "Match the language of the latest typed user message: English input gets English, Nepali in Devanagari gets Nepali in Devanagari, Romanized Nepali gets Romanized Nepali, and mixed input gets a similar mix. If the user sends only an image with no typed question, use English.",
 
         "Do not invent facts, dates, names, statistics, or citations. If uncertain, say so.",
@@ -1214,6 +1411,7 @@ You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
         concepts: responseMetadata.concepts,
         connections: responseMetadata.connections,
         timeline: responseMetadata.timeline,
+        subscription: { plan: billingProfile.plan.id, planName: billingProfile.plan.name, dailyLimit: billingProfile.plan.dailyMessages, remaining: billingUsage.remaining, unlimitedBasicChat: billingProfile.plan.id === "free" },
         ...(shouldSearch
           ? {
               search: {

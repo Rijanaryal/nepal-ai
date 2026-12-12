@@ -3,6 +3,10 @@ import { BlockMath, InlineMath } from "react-katex";
 import "katex/dist/katex.min.css";
 import nepalAiLogo from "../nepal-ai-logo.webp";
 import DocumentStudio from "./DocumentStudio.jsx";
+import SubscriptionCenter from "./addons/SubscriptionCenter.jsx";
+import VoicePicker, { speakWithPreferredVoice } from "./addons/VoicePicker.jsx";
+import TuNoticeCenter from "./addons/TuNoticeCenter.jsx";
+import TuNoticeWatcher from "./addons/TuNoticeWatcher.jsx";
 
 const STORAGE_KEY = "nepal-ai:conversations:v1";
 const KUNDALI_STORAGE_KEY = "nepal-ai:kundali-profile:v1";
@@ -346,6 +350,15 @@ function titleFrom(text) {
 }
 
 function groupFor(timestamp) {
+  // History can arrive from PostgreSQL as a number or a serialized date.
+  // Normalize both forms so a valid conversation is never hidden by grouping.
+  const numericTimestamp =
+    typeof timestamp === "number"
+      ? timestamp
+      : typeof timestamp === "string"
+        ? (Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.parse(timestamp))
+        : NaN;
+  const safeTimestamp = Number.isFinite(numericTimestamp) ? numericTimestamp : Date.now();
   const now = new Date();
   const startOfToday = new Date(
     now.getFullYear(),
@@ -353,9 +366,9 @@ function groupFor(timestamp) {
     now.getDate()
   ).getTime();
 
-  if (timestamp >= startOfToday) return "Today";
-  if (timestamp >= startOfToday - DAY) return "Yesterday";
-  if (timestamp >= startOfToday - 7 * DAY) return "Previous 7 days";
+  if (safeTimestamp >= startOfToday) return "Today";
+  if (safeTimestamp >= startOfToday - DAY) return "Yesterday";
+  if (safeTimestamp >= startOfToday - 7 * DAY) return "Previous 7 days";
   return "Earlier";
 }
 
@@ -644,9 +657,10 @@ async function requestAnswer({
   const payload = await response.json().catch(() => null);
 
   if (!response.ok) {
-    throw new Error(
-      payload?.error || `The server returned an error (${response.status}).`
-    );
+    const error = new Error(payload?.error || `The server returned an error (${response.status}).`);
+    error.code = payload?.code;
+    error.status = response.status;
+    throw error;
   }
 
   return payload && typeof payload.answer === "string"
@@ -2874,7 +2888,12 @@ function AuthDialog({ language, initialMode, onClose, onAuthenticated }) {
 /* ---------- app ---------- */
 
 export default function App() {
-  const [conversations, setConversations] = useState(loadConversations);
+  // Load history only after the auth session is known. This prevents guest browser history
+  // from briefly replacing or leaking into a signed-in account history.
+  const [conversations, setConversations] = useState([]);
+  const [authReady, setAuthReady] = useState(false);
+  const [historyReady, setHistoryReady] = useState(false);
+  const historySyncTimerRef = useRef(null);
   const [kundaliProfile, setKundaliProfile] = useState(loadKundaliProfile);
   const [kundaliMessages, setKundaliMessages] = useState(loadKundaliMessages);
   const [memoryItems, setMemoryItems] = useState(loadMemory);
@@ -2929,6 +2948,17 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [authDialogMode, setAuthDialogMode] = useState("login");
+  const [subscriptionOpen, setSubscriptionOpen] = useState(false);
+  const [subscriptionNudge, setSubscriptionNudge] = useState(false);
+  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
+  const [noticesOpen, setNoticesOpen] = useState(false);
+  const handleTuNewNotices = useCallback((fresh) => {
+    setNotice(`${fresh.length} new TU notice(s) found. Open TU Notices to review them.`);
+  }, []);
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("billing")) setSubscriptionOpen(true);
+  }, []);
   const [guestQuestionUsed, setGuestQuestionUsed] = useState(() => {
     try {
       return localStorage.getItem(GUEST_QUESTION_USED_KEY) === "true";
@@ -2979,19 +3009,28 @@ export default function App() {
   }, []);
 
   const term = filter.trim().toLowerCase();
-  const groups = GROUP_ORDER.map((label) => ({
-    label:
-      language === "ne"
-        ? { Today: "आज", Yesterday: "हिजो", "Previous 7 days": "पछिल्ला ७ दिन", Earlier: "पहिले" }[label]
-        : label,
-    items: conversations
-      .filter(
-        (c) =>
-          groupFor(c.updatedAt) === label &&
-          (!term || c.title.toLowerCase().includes(term))
-      )
-      .sort((a, b) => b.updatedAt - a.updatedAt),
-  })).filter((group) => group.items.length);
+  // Render the actual conversation array directly. Date-group filtering can hide
+  // valid chats when timestamps come back in an unexpected database format.
+  const visibleConversations = [...conversations]
+    .filter((conversation) => {
+      const title = typeof conversation?.title === "string" && conversation.title.trim()
+        ? conversation.title.trim()
+        : "New conversation";
+      return !term || title.toLowerCase().includes(term);
+    })
+    .sort((a, b) => {
+      const toMillis = (value) => {
+        if (typeof value === "number" && Number.isFinite(value)) return value;
+        if (typeof value === "string") {
+          const numeric = Number(value);
+          if (Number.isFinite(numeric)) return numeric;
+          const parsed = Date.parse(value);
+          if (Number.isFinite(parsed)) return parsed;
+        }
+        return 0;
+      };
+      return toMillis(b?.updatedAt) - toMillis(a?.updatedAt);
+    });
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 900px)");
@@ -3008,8 +3047,31 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    saveConversations(conversations);
-  }, [conversations]);
+    if (!authReady) return;
+    if (!user) {
+      saveConversations(conversations);
+      return;
+    }
+    if (!historyReady) return;
+    if (historySyncTimerRef.current) clearTimeout(historySyncTimerRef.current);
+    historySyncTimerRef.current = setTimeout(async () => {
+      try {
+        const response = await fetch("/api/chat/history/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ conversations: persistable(conversations) }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not sync chat history.");
+      } catch (error) {
+        setNotice(`Chat history could not sync: ${error.message}`);
+      }
+    }, 700);
+    return () => {
+      if (historySyncTimerRef.current) clearTimeout(historySyncTimerRef.current);
+    };
+  }, [conversations, user, authReady, historyReady]);
 
   useEffect(() => {
     saveMemory(memoryItems);
@@ -3114,15 +3176,67 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/auth/session")
-      .then(async (response) => {
+    let historyLoaded = false;
+
+    (async () => {
+      try {
+        const response = await fetch("/api/auth/session", {
+          credentials: "same-origin",
+        });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "Could not restore account session.");
-        if (!cancelled) setUser(result.user);
-      })
-      .catch((error) => {
-        if (!cancelled) setNotice(error.message);
-      });
+        if (!response.ok) {
+          throw new Error(result.error || "Could not restore account session.");
+        }
+        if (cancelled) return;
+
+        if (result.user) {
+          // Keep the verified account session even if the history endpoint has
+          // a temporary problem. Never silently turn an account into guest mode.
+          setUser(result.user);
+          try {
+            const historyResponse = await fetch("/api/chat/history", {
+              credentials: "same-origin",
+            });
+            const historyResult = await historyResponse.json();
+            if (!historyResponse.ok) {
+              throw new Error(
+                historyResult.error || "Could not load chat history.",
+              );
+            }
+            if (cancelled) return;
+            setConversations(
+              Array.isArray(historyResult.conversations)
+                ? historyResult.conversations
+                : [],
+            );
+            historyLoaded = true;
+          } catch (historyError) {
+            if (!cancelled) {
+              setNotice(
+                `${historyError.message || "Could not load chat history."} Your account is still signed in. Refresh to try again.`,
+              );
+            }
+          }
+        } else {
+          setUser(null);
+          setConversations(loadConversations());
+          historyLoaded = true;
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setNotice(error.message || "Could not restore account session.");
+          // A failed session check is not proof that the user is signed out.
+          // Keep local guest chats visible, but do not enable account syncing.
+          setConversations(loadConversations());
+        }
+      } finally {
+        if (!cancelled) {
+          setHistoryReady(historyLoaded);
+          setAuthReady(true);
+        }
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
@@ -3236,14 +3350,8 @@ export default function App() {
   }
 
   function speakText(content) {
-    if (!("speechSynthesis" in window)) {
-      setNotice(text.speechUnavailable);
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(content);
-    utterance.lang = language === "ne" ? "ne-NP" : "en-US";
-    window.speechSynthesis.speak(utterance);
+    try { speakWithPreferredVoice(content, language); }
+    catch (error) { setNotice(error.message || text.speechUnavailable); }
   }
 
   function toggleVoiceInput() {
@@ -3360,7 +3468,9 @@ export default function App() {
         setAuthDialogOpen(true);
       }
       if (voiceEnabled) speakText(data.answer);
+      if (user && typeof data.subscription?.remaining === "number" && data.subscription.remaining <= 5) setSubscriptionNudge(true);
     } catch (error) {
+      if (error.code === "DAILY_LIMIT_REACHED") { setSubscriptionNudge(true); setSubscriptionOpen(true); }
       appendMessage(conversationId, {
         id: uid(),
         role: "assistant",
@@ -3375,6 +3485,13 @@ export default function App() {
 
   async function handleSend(override) {
     const typed = (typeof override === "string" ? override : input).trim();
+
+    // Wait until the account session and its history have finished loading.
+    // Otherwise the initial history response could overwrite a just-created chat.
+    if (!authReady || !historyReady) {
+      setNotice(language === "ne" ? "कुराकानी लोड हुँदैछ, एकछिन पर्खनुहोस्।" : "Your chat history is still loading. Please try again in a moment.");
+      return;
+    }
 
     if ((!typed && attachments.length === 0) || pending) return;
 
@@ -3417,7 +3534,14 @@ export default function App() {
       active
         ? list.map((c) =>
             c.id === id
-              ? { ...c, messages: nextMessages, updatedAt: Date.now() }
+              ? {
+                  ...c,
+                  title: (!c.title || c.title === "New conversation") && typed
+                    ? titleFrom(typed)
+                    : c.title,
+                  messages: nextMessages,
+                  updatedAt: Date.now(),
+                }
               : c
           )
         : [
@@ -3449,6 +3573,9 @@ export default function App() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not log out.");
       setUser(null);
+      setConversations(loadConversations());
+      setActiveId(null);
+      setHistoryReady(true);
       setNotice(language === "ne" ? "तपाईं लगआउट हुनुभयो।" : "You are logged out.");
     } catch (error) {
       setNotice(error.message || "Could not log out.");
@@ -3765,7 +3892,17 @@ export default function App() {
     }
   }
 
-  function deleteConversation(id) {
+  async function deleteConversation(id) {
+    if (user) {
+      try {
+        const response = await fetch(`/api/chat/history/${encodeURIComponent(id)}`, { method: "DELETE", credentials: "same-origin" });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not delete conversation.");
+      } catch (error) {
+        setNotice(error.message || "Could not delete conversation.");
+        return;
+      }
+    }
     setConversations((list) => list.filter((c) => c.id !== id));
     if (id === activeId) setActiveId(null);
   }
@@ -3977,6 +4114,7 @@ export default function App() {
           <button type="button" onClick={() => setStudyMode(true)}><span>▱</span>{text.study}</button>
           <button type="button" className={knowledgeOpen ? "is-active" : ""} onClick={openKnowledgeWorkspace}><span>◇</span>{text.knowledge}</button>
           <button type="button" onClick={openKundaliWorkspace}><span>♜</span>{language === "ne" ? "नेपाल हब" : "Nepal Hub"}</button>
+          <button type="button" onClick={() => setNoticesOpen(true)}><span>▤</span>{language === "ne" ? "TU सूचना" : "TU Notices"}</button>
         </nav>
 
         <label className="search-field">
@@ -4004,44 +4142,51 @@ export default function App() {
         </button>
 
         <nav className="history" aria-label={text.history}>
-          {groups.length === 0 && (
+          {visibleConversations.length === 0 ? (
             <p className="history-empty">
-              {conversations.length
-                ? text.noMatches
-                : text.emptyHistory}
+              {conversations.length ? text.noMatches : text.emptyHistory}
             </p>
-          )}
-
-          {groups.map((group) => (
-            <section key={group.label} className="history-group">
-              <h2 className="history-label">{group.label}</h2>
-              {group.items.map((c) => (
-                <div
-                  key={c.id}
-                  className={`history-item ${c.id === activeId ? "is-active" : ""}`}
-                >
-                  <button
-                    type="button"
-                    className="history-open"
-                    onClick={() => openConversation(c.id)}
+          ) : (
+            <section className="history-group">
+              <h2 className="history-label">{language === "ne" ? "हालका कुराकानी" : "Recent"}</h2>
+              {visibleConversations.map((conversation) => {
+                const title = typeof conversation?.title === "string" && conversation.title.trim()
+                  ? conversation.title.trim()
+                  : "New conversation";
+                return (
+                  <div
+                    key={conversation.id}
+                    className={`history-item ${conversation.id === activeId ? "is-active" : ""}`}
                   >
-                    <span>{c.title}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="history-del"
-                    onClick={() => deleteConversation(c.id)}
-                    aria-label={`Delete ${c.title}`}
-                  >
-                    <Icon name="trash" size={14} />
-                  </button>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      className="history-open"
+                      onClick={() => openConversation(conversation.id)}
+                      title={title}
+                    >
+                      <span>{title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="history-del"
+                      onClick={() => deleteConversation(conversation.id)}
+                      aria-label={`Delete ${title}`}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  </div>
+                );
+              })}
             </section>
-          ))}
+          )}
         </nav>
 
         <footer className={`sidebar-foot ${user ? "has-account" : ""}`}>
+          <button type="button" className={`nai-upgrade-cta ${subscriptionNudge ? "is-nudged" : ""}`} onClick={() => { setSubscriptionOpen(true); setSubscriptionNudge(false); }}>
+            <span className="nai-upgrade-plus">＋</span><span><strong>{language === "ne" ? "योजना अपग्रेड" : "Upgrade +"}</strong><small>{language === "ne" ? "थप AI सन्देश र सुविधा" : "Unlock more AI capacity"}</small></span>
+          </button>
+          <button type="button" className="nai-voice-settings-toggle" onClick={() => setVoiceSettingsOpen((value) => !value)}>{language === "ne" ? "आवाज सेटिङ" : "Voice settings"}</button>
+          {voiceSettingsOpen && <VoicePicker language={language} />}
           <span className="sidebar-founder">Founded by Rijan Aryal</span>
           {user && (
             <div
@@ -4447,6 +4592,16 @@ export default function App() {
           </div>
         )}
       </main>
+      <TuNoticeWatcher onNewNotices={handleTuNewNotices} />
+      <SubscriptionCenter open={subscriptionOpen} onClose={() => setSubscriptionOpen(false)} onRequireLogin={() => { setSubscriptionOpen(false); setAuthDialogMode("login"); setAuthDialogOpen(true); }} language={language} />
+      {noticesOpen && (
+        <div className="nai-modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setNoticesOpen(false)}>
+          <section className="nai-billing-modal nai-notice-dialog" role="dialog" aria-modal="true" aria-label="Tribhuvan University notices">
+            <button type="button" className="nai-close" onClick={() => setNoticesOpen(false)} aria-label="Close">×</button>
+            <TuNoticeCenter language={language} onNewNotices={(fresh) => setNotice(`${fresh.length} new TU notice(s) found.`)} />
+          </section>
+        </div>
+      )}
       {documentStudioOpen && (
         <DocumentStudio theme={theme} onClose={() => setDocumentStudioOpen(false)} />
       )}
@@ -4455,10 +4610,41 @@ export default function App() {
           language={language}
           initialMode={authDialogMode}
           onClose={() => setAuthDialogOpen(false)}
-          onAuthenticated={(authenticatedUser) => {
+          onAuthenticated={async (authenticatedUser) => {
+            setHistoryReady(false);
             setUser(authenticatedUser);
+            setConversations([]);
+            setActiveId(null);
             setAuthDialogOpen(false);
-            setNotice(language === "ne" ? "तपाईं लगइन हुनुभयो।" : "You are logged in.");
+            let historyLoaded = false;
+
+            try {
+              const response = await fetch("/api/chat/history", {
+                credentials: "same-origin",
+              });
+              const result = await response.json();
+              if (!response.ok) {
+                throw new Error(
+                  result.error || "Could not load your chat history.",
+                );
+              }
+              setConversations(
+                Array.isArray(result.conversations) ? result.conversations : [],
+              );
+              historyLoaded = true;
+              setNotice(
+                language === "ne" ? "तपाईं लगइन हुनुभयो।" : "You are logged in.",
+              );
+            } catch (error) {
+              // Do not sync an empty list after a failed history load; doing so
+              // could make the account appear empty until history is fetched.
+              setNotice(
+                `${error.message || "Could not load your chat history."} You are signed in. Refresh to try again.`,
+              );
+            } finally {
+              setHistoryReady(historyLoaded);
+              setAuthReady(true);
+            }
           }}
         />
       )}

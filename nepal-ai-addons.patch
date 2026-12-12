@@ -1,0 +1,1041 @@
+diff --git a/server/addons/billing-addon.js b/server/addons/billing-addon.js
+new file mode 100644
+index 0000000..3d8df07
+--- /dev/null
++++ b/server/addons/billing-addon.js
+@@ -0,0 +1,358 @@
++import express from "express";
++import {
++  createHash,
++  createHmac,
++  randomUUID,
++  timingSafeEqual,
++} from "node:crypto";
++
++export const NEPAL_AI_PLANS = Object.freeze({
++  free: { id: "free", name: "Free", price: 0, dailyMessages: 10, style: "Clear, concise and friendly. Give the direct answer first, then only the essential explanation and one useful example when needed." },
++  premium: { id: "premium", name: "Premium", price: 1000, dailyMessages: 100, style: "Give detailed, well-structured answers with clear reasoning, practical examples, useful steps and relevant caveats. Explain difficult ideas patiently." },
++  pro: { id: "pro", name: "Pro", price: 2000, dailyMessages: 300, style: "Use advanced analysis. Break complex problems into steps, compare alternatives, explain trade-offs, validate assumptions and provide implementation-ready examples." },
++  ultimate: { id: "ultimate", name: "Ultimate", price: 4000, dailyMessages: 1000, style: "Provide comprehensive, expert-level work appropriate to the task: rigorous analysis, edge cases, implementation details, alternatives, verification steps and a concise executive summary. Do not fabricate capabilities or facts." },
++});
++
++const REQUEST_FIELDS = "total_amount,transaction_uuid,product_code";
++const SANDBOX_FORM = "https://rc-epay.esewa.com.np/api/epay/main/v2/form";
++const LIVE_FORM = "https://epay.esewa.com.np/api/epay/main/v2/form";
++const SANDBOX_STATUS = "https://rc.esewa.com.np/api/epay/transaction/status/";
++const LIVE_STATUS = "https://esewa.com.np/api/epay/transaction/status/";
++
++function signFields(fields, names, secret) {
++  const message = names.split(",").map((name) => `${name}=${fields[name] ?? ""}`).join(",");
++  return createHmac("sha256", secret).update(message).digest("base64");
++}
++
++function safeEqualText(left, right) {
++  if (typeof left !== "string" || typeof right !== "string") return false;
++  const a = Buffer.from(left);
++  const b = Buffer.from(right);
++  return a.length === b.length && timingSafeEqual(a, b);
++}
++
++function amountNumber(value) {
++  const parsed = Number(String(value ?? "").replaceAll(",", "").trim());
++  return Number.isFinite(parsed) ? parsed : NaN;
++}
++
++function getGatewayConfig() {
++  const live = process.env.ESEWA_ENV === "production";
++  return {
++    live,
++    productCode: process.env.ESEWA_PRODUCT_CODE?.trim() || (live ? "" : "EPAYTEST"),
++    secret: process.env.ESEWA_SECRET_KEY || "",
++    formUrl: live ? LIVE_FORM : SANDBOX_FORM,
++    statusUrl: live ? LIVE_STATUS : SANDBOX_STATUS,
++  };
++}
++
++function publicPlan(plan) {
++  return {
++    id: plan.id,
++    name: plan.name,
++    price: plan.price,
++    dailyMessages: plan.dailyMessages,
++  };
++}
++
++export function installBillingAddon(app, dependencies) {
++  const {
++    getDatabasePool,
++    ensureAuthTables,
++    readSessionCookie,
++    hashSessionToken,
++  } = dependencies;
++
++  let setupPromise;
++  async function ensureBillingTables(pool) {
++    if (!setupPromise) {
++      setupPromise = (async () => {
++        await ensureAuthTables(pool);
++        await pool.query(`
++          CREATE TABLE IF NOT EXISTS app_subscriptions (
++            user_id UUID PRIMARY KEY REFERENCES app_users(id) ON DELETE CASCADE,
++            plan_id TEXT NOT NULL DEFAULT 'free',
++            status TEXT NOT NULL DEFAULT 'active',
++            started_at TIMESTAMPTZ,
++            expires_at TIMESTAMPTZ,
++            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++            CONSTRAINT app_subscriptions_plan_check CHECK (plan_id IN ('free','premium','pro','ultimate'))
++          );
++          CREATE TABLE IF NOT EXISTS app_payments (
++            id UUID PRIMARY KEY,
++            user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
++            transaction_uuid TEXT NOT NULL UNIQUE,
++            plan_id TEXT NOT NULL,
++            amount NUMERIC(12,2) NOT NULL,
++            status TEXT NOT NULL DEFAULT 'pending',
++            provider_ref TEXT,
++            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++            paid_at TIMESTAMPTZ
++          );
++          CREATE INDEX IF NOT EXISTS app_payments_user_created_idx ON app_payments(user_id, created_at DESC);
++          CREATE TABLE IF NOT EXISTS app_daily_usage (
++            subject_key TEXT NOT NULL,
++            usage_date DATE NOT NULL DEFAULT CURRENT_DATE,
++            message_count INTEGER NOT NULL DEFAULT 0,
++            PRIMARY KEY(subject_key, usage_date)
++          );
++        `);
++      })().catch((error) => {
++        setupPromise = null;
++        throw error;
++      });
++    }
++    await setupPromise;
++  }
++
++  async function getUser(request) {
++    const token = readSessionCookie(request);
++    if (!token) return null;
++    const pool = getDatabasePool();
++    if (!pool) return null;
++    await ensureBillingTables(pool);
++    const result = await pool.query(
++      `SELECT u.id, u.email, u.name
++       FROM app_sessions s JOIN app_users u ON u.id = s.user_id
++       WHERE s.token_hash = $1 AND s.expires_at > NOW()`,
++      [hashSessionToken(token)],
++    );
++    return result.rows[0] ?? null;
++  }
++
++  async function getPlanForUser(pool, userId) {
++    const result = await pool.query(
++      `SELECT plan_id, status, expires_at FROM app_subscriptions WHERE user_id = $1`,
++      [userId],
++    );
++    const row = result.rows[0];
++    if (!row || row.status !== "active" || (row.expires_at && new Date(row.expires_at) <= new Date())) {
++      return NEPAL_AI_PLANS.free;
++    }
++    return NEPAL_AI_PLANS[row.plan_id] || NEPAL_AI_PLANS.free;
++  }
++
++  async function getChatProfile(request) {
++    const pool = getDatabasePool();
++    if (!pool) return { user: null, plan: NEPAL_AI_PLANS.free, used: 0, remaining: NEPAL_AI_PLANS.free.dailyMessages, databaseReady: false };
++    const user = await getUser(request);
++    if (!user) return { user: null, plan: NEPAL_AI_PLANS.free, used: 0, remaining: NEPAL_AI_PLANS.free.dailyMessages, databaseReady: true };
++    const plan = await getPlanForUser(pool, user.id);
++    const usage = await pool.query(
++      `SELECT message_count FROM app_daily_usage WHERE subject_key = $1 AND usage_date = CURRENT_DATE`,
++      [`user:${user.id}`],
++    );
++    const used = Number(usage.rows[0]?.message_count || 0);
++    return { user, plan, used, remaining: Math.max(0, plan.dailyMessages - used), databaseReady: true };
++  }
++
++  async function consumeChatMessage(request) {
++    const pool = getDatabasePool();
++    if (!pool) return { ok: true, tracked: false, plan: NEPAL_AI_PLANS.free, remaining: null };
++    const user = await getUser(request);
++    // Guest access remains compatible with the existing application. The existing
++    // Express rate limiter still protects unauthenticated traffic.
++    if (!user) return { ok: true, tracked: false, plan: NEPAL_AI_PLANS.free, remaining: null };
++    const plan = await getPlanForUser(pool, user.id);
++    const result = await pool.query(
++      `INSERT INTO app_daily_usage (subject_key, usage_date, message_count)
++       VALUES ($1, CURRENT_DATE, 1)
++       ON CONFLICT (subject_key, usage_date)
++       DO UPDATE SET message_count = app_daily_usage.message_count + 1
++       WHERE app_daily_usage.message_count < $2
++       RETURNING message_count`,
++      [`user:${user.id}`, plan.dailyMessages],
++    );
++    if (!result.rows[0]) {
++      return { ok: false, tracked: true, plan, remaining: 0, limit: plan.dailyMessages };
++    }
++    const used = Number(result.rows[0].message_count);
++    return { ok: true, tracked: true, plan, remaining: Math.max(0, plan.dailyMessages - used), limit: plan.dailyMessages };
++  }
++
++  async function requireUser(request, response) {
++    const user = await getUser(request);
++    if (!user) {
++      response.status(401).json({ error: "Please sign in before managing a subscription." });
++      return null;
++    }
++    return user;
++  }
++
++  app.get("/api/billing/plans", (_request, response) => {
++    response.json({ plans: Object.values(NEPAL_AI_PLANS).map(publicPlan) });
++  });
++
++  app.get("/api/billing/me", async (request, response) => {
++    try {
++      const user = await requireUser(request, response);
++      if (!user) return;
++      const pool = getDatabasePool();
++      await ensureBillingTables(pool);
++      const plan = await getPlanForUser(pool, user.id);
++      const usage = await pool.query(
++        `SELECT message_count FROM app_daily_usage WHERE subject_key = $1 AND usage_date = CURRENT_DATE`,
++        [`user:${user.id}`],
++      );
++      const payments = await pool.query(
++        `SELECT transaction_uuid, plan_id, amount, status, created_at, paid_at
++         FROM app_payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 10`,
++        [user.id],
++      );
++      const used = Number(usage.rows[0]?.message_count || 0);
++      const subscription = await pool.query(
++        `SELECT status, started_at, expires_at FROM app_subscriptions WHERE user_id = $1`,
++        [user.id],
++      );
++      response.json({
++        user,
++        plan: publicPlan(plan),
++        usedToday: used,
++        remainingToday: Math.max(0, plan.dailyMessages - used),
++        subscription: subscription.rows[0] || { status: "active", started_at: null, expires_at: null },
++        payments: payments.rows,
++      });
++    } catch (error) {
++      console.error("BILLING PROFILE FAILED:", error);
++      response.status(503).json({ error: "Billing is temporarily unavailable. Check the PostgreSQL connection." });
++    }
++  });
++
++  app.post("/api/billing/esewa/initiate", express.json({ limit: "10kb" }), async (request, response) => {
++    try {
++      const user = await requireUser(request, response);
++      if (!user) return;
++      const plan = NEPAL_AI_PLANS[request.body?.planId];
++      if (!plan || plan.id === "free") return response.status(400).json({ error: "Choose a paid plan." });
++      const gateway = getGatewayConfig();
++      if (!gateway.productCode || !gateway.secret) {
++        return response.status(503).json({ error: "eSewa merchant credentials are not configured." });
++      }
++      const appUrl = process.env.APP_URL?.trim()?.replace(/\/$/, "");
++      if (!appUrl || !/^https:\/\//i.test(appUrl)) {
++        return response.status(503).json({ error: "Set APP_URL to your public HTTPS application URL." });
++      }
++      const pool = getDatabasePool();
++      await ensureBillingTables(pool);
++      const transactionUuid = `NA-${randomUUID()}`;
++      const amount = plan.price.toFixed(2);
++      await pool.query(
++        `INSERT INTO app_payments (id, user_id, transaction_uuid, plan_id, amount)
++         VALUES ($1, $2, $3, $4, $5)`,
++        [randomUUID(), user.id, transactionUuid, plan.id, amount],
++      );
++      const fields = {
++        amount,
++        tax_amount: "0",
++        total_amount: amount,
++        transaction_uuid: transactionUuid,
++        product_code: gateway.productCode,
++        product_service_charge: "0",
++        product_delivery_charge: "0",
++        success_url: `${appUrl}/api/billing/esewa/success`,
++        failure_url: `${appUrl}/api/billing/esewa/failure?transaction_uuid=${encodeURIComponent(transactionUuid)}`,
++        signed_field_names: REQUEST_FIELDS,
++      };
++      fields.signature = signFields(fields, REQUEST_FIELDS, gateway.secret);
++      response.json({ action: gateway.formUrl, fields });
++    } catch (error) {
++      console.error("ESEWA INITIATE FAILED:", error);
++      response.status(503).json({ error: "Could not start eSewa payment." });
++    }
++  });
++
++  app.get("/api/billing/esewa/success", async (request, response) => {
++    try {
++      const encoded = typeof request.query.data === "string" ? request.query.data : "";
++      if (!encoded || encoded.length > 12000) return response.redirect("/?billing=invalid");
++      const callback = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
++      const gateway = getGatewayConfig();
++      if (!gateway.secret || callback.status !== "COMPLETE" || !callback.signature) return response.redirect("/?billing=failed");
++      const signedNames = String(callback.signed_field_names || "");
++      const names = signedNames.split(",");
++      const required = ["transaction_code", "status", "total_amount", "transaction_uuid", "product_code", "signed_field_names"];
++      if (required.some((field) => !names.includes(field))) return response.redirect("/?billing=invalid");
++      const expectedSignature = signFields(callback, signedNames, gateway.secret);
++      if (!safeEqualText(expectedSignature, callback.signature)) return response.redirect("/?billing=invalid");
++      const pool = getDatabasePool();
++      await ensureBillingTables(pool);
++      const paymentResult = await pool.query(
++        `SELECT id, user_id, plan_id, amount, status FROM app_payments WHERE transaction_uuid = $1`,
++        [callback.transaction_uuid],
++      );
++      const payment = paymentResult.rows[0];
++      if (!payment || payment.status === "complete" || amountNumber(payment.amount) !== amountNumber(callback.total_amount) || callback.product_code !== gateway.productCode) {
++        return response.redirect("/?billing=invalid");
++      }
++      const statusUrl = new URL(gateway.statusUrl);
++      statusUrl.searchParams.set("product_code", gateway.productCode);
++      statusUrl.searchParams.set("total_amount", String(payment.amount));
++      statusUrl.searchParams.set("transaction_uuid", callback.transaction_uuid);
++      const verifyResponse = await fetch(statusUrl, { signal: AbortSignal.timeout(12000) });
++      if (!verifyResponse.ok) return response.redirect("/?billing=pending");
++      const verified = await verifyResponse.json();
++      if (verified.status !== "COMPLETE" || verified.transaction_uuid !== callback.transaction_uuid || amountNumber(verified.total_amount) !== amountNumber(payment.amount)) {
++        return response.redirect("/?billing=pending");
++      }
++      const client = await pool.connect();
++      try {
++        await client.query("BEGIN");
++        const lockedPayment = await client.query(
++          `SELECT status FROM app_payments WHERE id = $1 FOR UPDATE`,
++          [payment.id],
++        );
++        if (lockedPayment.rows[0]?.status !== "pending") {
++          await client.query("ROLLBACK");
++          return response.redirect("/?billing=already-processed");
++        }
++        await client.query(
++          `UPDATE app_payments SET status = 'complete', provider_ref = $1, paid_at = NOW() WHERE id = $2`,
++          [verified.ref_id || callback.transaction_code || null, payment.id],
++        );
++        await client.query(
++          `INSERT INTO app_subscriptions (user_id, plan_id, status, started_at, expires_at, updated_at)
++           VALUES ($1, $2, 'active', NOW(), NOW() + INTERVAL '30 days', NOW())
++           ON CONFLICT (user_id) DO UPDATE SET
++             plan_id = EXCLUDED.plan_id,
++             status = 'active',
++             started_at = NOW(),
++             expires_at = GREATEST(COALESCE(app_subscriptions.expires_at, NOW()), NOW()) + INTERVAL '30 days',
++             updated_at = NOW()`,
++          [payment.user_id, payment.plan_id],
++        );
++        await client.query("COMMIT");
++      } catch (error) {
++        await client.query("ROLLBACK");
++        throw error;
++      } finally {
++        client.release();
++      }
++      response.redirect("/?billing=success");
++    } catch (error) {
++      console.error("ESEWA CALLBACK FAILED:", error);
++      response.redirect("/?billing=pending");
++    }
++  });
++
++  app.get("/api/billing/esewa/failure", async (request, response) => {
++    try {
++      const transactionUuid = String(request.query.transaction_uuid || "");
++      if (transactionUuid) {
++        const pool = getDatabasePool();
++        if (pool) {
++          await ensureBillingTables(pool);
++          await pool.query(
++            `UPDATE app_payments SET status = 'failed' WHERE transaction_uuid = $1 AND status = 'pending'`,
++            [transactionUuid],
++          );
++        }
++      }
++    } catch (error) {
++      console.error("ESEWA FAILURE CALLBACK FAILED:", error);
++    }
++    response.redirect("/?billing=cancelled");
++  });
++
++  return { getChatProfile, consumeChatMessage, ensureBillingTables };
++}
+diff --git a/server/addons/tu-notices-addon.js b/server/addons/tu-notices-addon.js
+new file mode 100644
+index 0000000..178d2f3
+--- /dev/null
++++ b/server/addons/tu-notices-addon.js
+@@ -0,0 +1,105 @@
++const NOTICE_SOURCES = [
++  { id: "ac-tu", name: "Amrit Campus (TU)", url: "https://ac.tu.edu.np/notices" },
++  { id: "pmc-tu", name: "Patan Multiple Campus (TU)", url: "https://pmc.tu.edu.np/notices" },
++];
++
++let cachedNotices = [];
++let cacheExpiresAt = 0;
++let inFlight;
++const CACHE_MS = 10 * 60 * 1000;
++
++function decodeEntities(value) {
++  return value
++    .replace(/&nbsp;/gi, " ")
++    .replace(/&amp;/gi, "&")
++    .replace(/&quot;/gi, '"')
++    .replace(/&#39;|&apos;/gi, "'")
++    .replace(/&lt;/gi, "<")
++    .replace(/&gt;/gi, ">");
++}
++
++function cleanText(html) {
++  return decodeEntities(html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
++}
++
++function absoluteHttpUrl(href, baseUrl) {
++  try {
++    const url = new URL(href, baseUrl);
++    if (url.protocol !== "https:") return null;
++    const base = new URL(baseUrl);
++    if (url.hostname !== base.hostname) return null;
++    return url.href;
++  } catch {
++    return null;
++  }
++}
++
++async function scrapeSource(source) {
++  const response = await fetch(source.url, {
++    headers: {
++      "User-Agent": "NEPAL-AI-Notice-Reader/1.0 (+https://nepal-ai.onrender.com)",
++      Accept: "text/html,application/xhtml+xml",
++    },
++    signal: AbortSignal.timeout(12000),
++  });
++  if (!response.ok) throw new Error(`${source.name} returned HTTP ${response.status}`);
++  const html = await response.text();
++  const notices = [];
++  const anchorPattern = /<a\b([^>]*?)href\s*=\s*(["'])(.*?)\2([^>]*)>([\s\S]*?)<\/a>/gi;
++  let match;
++  while ((match = anchorPattern.exec(html)) && notices.length < 30) {
++    const href = absoluteHttpUrl(match[3], source.url);
++    const title = cleanText(match[5]);
++    if (!href || title.length < 8 || title.length > 500) continue;
++    const context = cleanText(html.slice(Math.max(0, match.index - 350), Math.min(html.length, anchorPattern.lastIndex + 350)));
++    const relevant = /notice|सूचना|exam|routine|result|admission|form|scholarship|vacancy|प्रवेश|परीक्षा|नतिजा|भर्ना/i.test(`${title} ${context}`);
++    if (!relevant) continue;
++    const dateMatch = context.match(/\b(?:20\d{2}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]20\d{2})\b/);
++    notices.push({
++      id: `${source.id}:${href}`,
++      sourceId: source.id,
++      institution: source.name,
++      title,
++      url: href,
++      dateText: dateMatch?.[0] || null,
++    });
++  }
++  return notices;
++}
++
++export async function getLatestTuNotices({ force = false } = {}) {
++  if (!force && Date.now() < cacheExpiresAt) return cachedNotices;
++  if (inFlight) return inFlight;
++  inFlight = Promise.allSettled(NOTICE_SOURCES.map(scrapeSource))
++    .then((results) => {
++      const next = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
++      const unique = new Map();
++      for (const notice of next) unique.set(notice.url, notice);
++      cachedNotices = [...unique.values()].slice(0, 40);
++      cacheExpiresAt = Date.now() + CACHE_MS;
++      return cachedNotices;
++    })
++    .finally(() => { inFlight = null; });
++  return inFlight;
++}
++
++export function installTuNoticeRoutes(app) {
++  app.get("/api/tu/notices", async (_request, response) => {
++    try {
++      const notices = await getLatestTuNotices();
++      response.setHeader("Cache-Control", "public, max-age=300");
++      response.json({ notices, checkedAt: new Date().toISOString(), sources: NOTICE_SOURCES });
++    } catch (error) {
++      console.error("TU NOTICE CHECK FAILED:", error);
++      response.status(502).json({ error: "Official TU notice pages could not be checked right now.", notices: [] });
++    }
++  });
++}
++
++export function buildTuNoticeSystemContext(notices) {
++  if (!Array.isArray(notices) || notices.length === 0) return "";
++  const lines = notices.slice(0, 20).map((notice) =>
++    `- ${notice.institution}: ${notice.title}${notice.dateText ? ` (date shown: ${notice.dateText})` : ""} — ${notice.url}`,
++  );
++  return `OFFICIAL TRIBHUVAN UNIVERSITY CAMPUS NOTICE CONTEXT:\nThe following entries were retrieved from the official Amrit Campus and Patan Multiple Campus notice pages during this request. Only claim a notice is current if its source page supports that. If the user asks about TU, Amrit Campus, Patan Multiple Campus, exams, routines, results, admissions or notices, use these entries where relevant, cite the exact URL as a Markdown link, distinguish the two campuses, and say when no matching notice was found. Never invent a notice date or content.\n${lines.join("\n")}`;
++}
+diff --git a/server/index.js b/server/index.js
+index 01eb420..e5ebc71 100644
+--- a/server/index.js
++++ b/server/index.js
+@@ -12,6 +12,8 @@ import { promisify } from "node:util";
+ import { dirname, resolve } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ import pg from "pg";
++import { installBillingAddon } from "./addons/billing-addon.js";
++import { installTuNoticeRoutes, getLatestTuNotices, buildTuNoticeSystemContext } from "./addons/tu-notices-addon.js";
+ 
+ const app = express();
+ const port = Number(process.env.PORT || 3001);
+@@ -584,6 +586,10 @@ app.post("/api/auth/logout", async (request, response) => {
+   return response.json({ user: null });
+ });
+ 
++// Additive billing and official TU notice routes. Reuses the existing PostgreSQL pool.
++const billingAddon = installBillingAddon(app, { getDatabasePool, ensureAuthTables, readSessionCookie, hashSessionToken });
++installTuNoticeRoutes(app);
++
+ // Groq API health check
+ app.get("/api/health", (_request, response) => {
+   response.json({
+@@ -755,13 +761,12 @@ app.post(
+       kundaliProfile !== undefined &&
+       kundaliProfile !== null;
+     const latestQuestion = messages[messages.length - 1].content.trim();
++    const isTuNoticeQuestion = /\b(?:tu|tribhuvan|amrit campus|patan multiple campus|pmc|notice|notices|exam routine|admission|result)\b|सूचना|परीक्षा|भर्ना|नतिजा/i.test(latestQuestion);
+     const answerMode = classifyAnswerMode(latestQuestion);
+     const automaticSearch =
+-      !search &&
+-      !translation &&
+-      !kundaliTask &&
++      !search && !translation && !kundaliTask && !isTuNoticeQuestion &&
+       isLiveDataQuestion(latestQuestion);
+-    const shouldSearch = Boolean(search) || automaticSearch;
++    const shouldSearch = !isTuNoticeQuestion && (Boolean(search) || automaticSearch);
+ 
+     if (
+       validatedImages.length > 0 &&
+@@ -788,6 +793,22 @@ app.post(
+       });
+     }
+ 
++    // Resolve the signed-in user's plan and enforce the daily allowance before Groq.
++    let billingProfile;
++    let billingUsage;
++    try {
++      billingProfile = await billingAddon.getChatProfile(request);
++      billingUsage = await billingAddon.consumeChatMessage(request);
++    } catch (error) {
++      console.error("SUBSCRIPTION USAGE CHECK FAILED:", error);
++      return response.status(503).json({ error: "Could not verify your NEPAL AI usage. Please try again." });
++    }
++    if (!billingUsage.ok) {
++      return response.status(429).json({ code: "DAILY_LIMIT_REACHED", error: `You have used your ${billingUsage.plan.dailyMessages} daily messages. Upgrade your plan for a higher limit.`, plan: billingUsage.plan.id, limit: billingUsage.limit, remaining: 0 });
++    }
++    const tuNotices = isTuNoticeQuestion ? await getLatestTuNotices() : [];
++    const tuNoticeContext = buildTuNoticeSystemContext(tuNotices);
++
+     const selectedModel =
+       validatedImages.length > 0 ? visionModel : groqModel;
+ 
+@@ -986,6 +1007,8 @@ IDENTITY RULES:
+ 
+ You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
+ 
++        `SUBSCRIPTION RESPONSE STYLE (${billingProfile.plan.name}): ${billingProfile.plan.style}`,
++        ...(tuNoticeContext ? [tuNoticeContext] : []),
+         "Match the language of the latest typed user message: English input gets English, Nepali in Devanagari gets Nepali in Devanagari, Romanized Nepali gets Romanized Nepali, and mixed input gets a similar mix. If the user sends only an image with no typed question, use English.",
+ 
+         "Do not invent facts, dates, names, statistics, or citations. If uncertain, say so.",
+@@ -1214,6 +1237,7 @@ You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
+         concepts: responseMetadata.concepts,
+         connections: responseMetadata.connections,
+         timeline: responseMetadata.timeline,
++        subscription: { plan: billingProfile.plan.id, planName: billingProfile.plan.name, dailyLimit: billingProfile.plan.dailyMessages, remaining: billingUsage.remaining },
+         ...(shouldSearch
+           ? {
+               search: {
+diff --git a/src/App.jsx b/src/App.jsx
+index 398268e..cda1455 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -3,6 +3,10 @@ import { BlockMath, InlineMath } from "react-katex";
+ import "katex/dist/katex.min.css";
+ import nepalAiLogo from "../nepal-ai-logo.webp";
+ import DocumentStudio from "./DocumentStudio.jsx";
++import SubscriptionCenter from "./addons/SubscriptionCenter.jsx";
++import VoicePicker, { speakWithPreferredVoice } from "./addons/VoicePicker.jsx";
++import TuNoticeCenter from "./addons/TuNoticeCenter.jsx";
++import TuNoticeWatcher from "./addons/TuNoticeWatcher.jsx";
+ 
+ const STORAGE_KEY = "nepal-ai:conversations:v1";
+ const KUNDALI_STORAGE_KEY = "nepal-ai:kundali-profile:v1";
+@@ -644,9 +648,10 @@ async function requestAnswer({
+   const payload = await response.json().catch(() => null);
+ 
+   if (!response.ok) {
+-    throw new Error(
+-      payload?.error || `The server returned an error (${response.status}).`
+-    );
++    const error = new Error(payload?.error || `The server returned an error (${response.status}).`);
++    error.code = payload?.code;
++    error.status = response.status;
++    throw error;
+   }
+ 
+   return payload && typeof payload.answer === "string"
+@@ -2929,6 +2934,17 @@ export default function App() {
+   const [user, setUser] = useState(null);
+   const [authDialogOpen, setAuthDialogOpen] = useState(false);
+   const [authDialogMode, setAuthDialogMode] = useState("login");
++  const [subscriptionOpen, setSubscriptionOpen] = useState(false);
++  const [subscriptionNudge, setSubscriptionNudge] = useState(false);
++  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
++  const [noticesOpen, setNoticesOpen] = useState(false);
++  const handleTuNewNotices = useCallback((fresh) => {
++    setNotice(`${fresh.length} new TU notice(s) found. Open TU Notices to review them.`);
++  }, []);
++
++  useEffect(() => {
++    if (new URLSearchParams(window.location.search).has("billing")) setSubscriptionOpen(true);
++  }, []);
+   const [guestQuestionUsed, setGuestQuestionUsed] = useState(() => {
+     try {
+       return localStorage.getItem(GUEST_QUESTION_USED_KEY) === "true";
+@@ -3236,14 +3252,8 @@ export default function App() {
+   }
+ 
+   function speakText(content) {
+-    if (!("speechSynthesis" in window)) {
+-      setNotice(text.speechUnavailable);
+-      return;
+-    }
+-    window.speechSynthesis.cancel();
+-    const utterance = new SpeechSynthesisUtterance(content);
+-    utterance.lang = language === "ne" ? "ne-NP" : "en-US";
+-    window.speechSynthesis.speak(utterance);
++    try { speakWithPreferredVoice(content, language); }
++    catch (error) { setNotice(error.message || text.speechUnavailable); }
+   }
+ 
+   function toggleVoiceInput() {
+@@ -3360,7 +3370,9 @@ export default function App() {
+         setAuthDialogOpen(true);
+       }
+       if (voiceEnabled) speakText(data.answer);
++      if (user && typeof data.subscription?.remaining === "number" && data.subscription.remaining <= 5) setSubscriptionNudge(true);
+     } catch (error) {
++      if (error.code === "DAILY_LIMIT_REACHED") { setSubscriptionNudge(true); setSubscriptionOpen(true); }
+       appendMessage(conversationId, {
+         id: uid(),
+         role: "assistant",
+@@ -3977,6 +3989,7 @@ export default function App() {
+           <button type="button" onClick={() => setStudyMode(true)}><span>▱</span>{text.study}</button>
+           <button type="button" className={knowledgeOpen ? "is-active" : ""} onClick={openKnowledgeWorkspace}><span>◇</span>{text.knowledge}</button>
+           <button type="button" onClick={openKundaliWorkspace}><span>♜</span>{language === "ne" ? "नेपाल हब" : "Nepal Hub"}</button>
++          <button type="button" onClick={() => setNoticesOpen(true)}><span>▤</span>{language === "ne" ? "TU सूचना" : "TU Notices"}</button>
+         </nav>
+ 
+         <label className="search-field">
+@@ -4042,6 +4055,11 @@ export default function App() {
+         </nav>
+ 
+         <footer className={`sidebar-foot ${user ? "has-account" : ""}`}>
++          <button type="button" className={`nai-upgrade-cta ${subscriptionNudge ? "is-nudged" : ""}`} onClick={() => { setSubscriptionOpen(true); setSubscriptionNudge(false); }}>
++            <span className="nai-upgrade-plus">＋</span><span><strong>{language === "ne" ? "योजना अपग्रेड" : "Upgrade +"}</strong><small>{language === "ne" ? "थप AI सन्देश र सुविधा" : "Unlock more AI capacity"}</small></span>
++          </button>
++          <button type="button" className="nai-voice-settings-toggle" onClick={() => setVoiceSettingsOpen((value) => !value)}>{language === "ne" ? "आवाज सेटिङ" : "Voice settings"}</button>
++          {voiceSettingsOpen && <VoicePicker language={language} />}
+           <span className="sidebar-founder">Founded by Rijan Aryal</span>
+           {user && (
+             <div
+@@ -4447,6 +4465,16 @@ export default function App() {
+           </div>
+         )}
+       </main>
++      <TuNoticeWatcher onNewNotices={handleTuNewNotices} />
++      <SubscriptionCenter open={subscriptionOpen} onClose={() => setSubscriptionOpen(false)} onRequireLogin={() => { setSubscriptionOpen(false); setAuthDialogMode("login"); setAuthDialogOpen(true); }} language={language} />
++      {noticesOpen && (
++        <div className="nai-modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setNoticesOpen(false)}>
++          <section className="nai-billing-modal nai-notice-dialog" role="dialog" aria-modal="true" aria-label="Tribhuvan University notices">
++            <button type="button" className="nai-close" onClick={() => setNoticesOpen(false)} aria-label="Close">×</button>
++            <TuNoticeCenter language={language} onNewNotices={(fresh) => setNotice(`${fresh.length} new TU notice(s) found.`)} />
++          </section>
++        </div>
++      )}
+       {documentStudioOpen && (
+         <DocumentStudio theme={theme} onClose={() => setDocumentStudioOpen(false)} />
+       )}
+diff --git a/src/addons/SubscriptionCenter.jsx b/src/addons/SubscriptionCenter.jsx
+new file mode 100644
+index 0000000..3f9d053
+--- /dev/null
++++ b/src/addons/SubscriptionCenter.jsx
+@@ -0,0 +1,144 @@
++import { useEffect, useState } from "react";
++import "./addons.css";
++
++const fallbackPlans = [
++  { id: "free", name: "Free", price: 0, dailyMessages: 10 },
++  { id: "premium", name: "Premium", price: 1000, dailyMessages: 100 },
++  { id: "pro", name: "Pro", price: 2000, dailyMessages: 300 },
++  { id: "ultimate", name: "Ultimate", price: 4000, dailyMessages: 1000 },
++];
++
++export default function SubscriptionCenter({ open, onClose, onRequireLogin, language = "en" }) {
++  const [plans, setPlans] = useState(fallbackPlans);
++  const [billing, setBilling] = useState(null);
++  const [busyPlan, setBusyPlan] = useState("");
++  const [error, setError] = useState("");
++  const isNepali = language === "ne";
++
++  async function loadBilling() {
++    const [planResponse, meResponse] = await Promise.all([
++      fetch("/api/billing/plans"),
++      fetch("/api/billing/me", { credentials: "include" }),
++    ]);
++    if (planResponse.ok) {
++      const result = await planResponse.json();
++      if (Array.isArray(result.plans)) setPlans(result.plans);
++    }
++    if (meResponse.ok) setBilling(await meResponse.json());
++    else if (meResponse.status === 401) setError(isNepali ? "सदस्यता व्यवस्थापन गर्न पहिले लगइन गर्नुहोस्।" : "Sign in to manage your subscription.");
++  }
++
++  useEffect(() => {
++    if (open) loadBilling().catch((err) => setError(err.message));
++  }, [open]);
++
++  useEffect(() => {
++    if (!open) return undefined;
++    const params = new URLSearchParams(window.location.search);
++    const result = params.get("billing");
++    if (result) {
++      const messages = {
++        success: isNepali ? "भुक्तानी सफल भयो। सदस्यता सक्रिय गरिएको छ।" : "Payment verified. Your subscription is active.",
++        pending: isNepali ? "भुक्तानी पुष्टि हुन बाँकी छ। केही बेरपछि पुनः जाँच गर्नुहोस्।" : "Payment is still being verified. Refresh in a moment.",
++        failed: isNepali ? "भुक्तानी सफल भएन।" : "Payment was not completed.",
++        cancelled: isNepali ? "भुक्तानी रद्द गरियो।" : "Payment was cancelled.",
++        invalid: isNepali ? "भुक्तानी विवरण प्रमाणित भएन।" : "Payment details could not be verified.",
++      };
++      setError(messages[result] || "");
++      params.delete("billing");
++      const query = params.toString();
++      window.history.replaceState({}, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
++      loadBilling().catch(() => {});
++    }
++  }, [open, isNepali]);
++
++  const currentPlan = billing?.plan?.id || "free";
++  const used = billing?.usedToday || 0;
++  const limit = billing?.plan?.dailyMessages || 20;
++  const usagePercent = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
++
++  async function startPayment(planId) {
++    setError("");
++    setBusyPlan(planId);
++    try {
++      const response = await fetch("/api/billing/esewa/initiate", {
++        method: "POST",
++        credentials: "include",
++        headers: { "Content-Type": "application/json" },
++        body: JSON.stringify({ planId }),
++      });
++      const result = await response.json();
++      if (!response.ok) throw new Error(result.error || "Could not start payment.");
++      const form = document.createElement("form");
++      form.method = "POST";
++      form.action = result.action;
++      for (const [name, value] of Object.entries(result.fields || {})) {
++        const input = document.createElement("input");
++        input.type = "hidden";
++        input.name = name;
++        input.value = String(value);
++        form.appendChild(input);
++      }
++      document.body.appendChild(form);
++      form.submit();
++    } catch (err) {
++      setError(err.message);
++      setBusyPlan("");
++    }
++  }
++
++  if (!open) return null;
++  return (
++    <div className="nai-modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose?.()}>
++      <section className="nai-billing-modal" role="dialog" aria-modal="true" aria-labelledby="nai-billing-title">
++        <header className="nai-billing-header">
++          <div>
++            <span className="nai-eyebrow">NEPAL AI MEMBERSHIP</span>
++            <h2 id="nai-billing-title">{isNepali ? "आफ्नो योजना छान्नुहोस्" : "Choose your plan"}</h2>
++            <p>{isNepali ? "आफ्नो आवश्यकता अनुसार AI अनुभव बढाउनुहोस्।" : "Choose the AI experience that fits your work."}</p>
++          </div>
++          <button type="button" className="nai-close" onClick={onClose} aria-label="Close">×</button>
++        </header>
++
++        {billing && (
++          <div className="nai-current-plan">
++            <div>
++              <span className="nai-muted">{isNepali ? "हालको योजना" : "CURRENT PLAN"}</span>
++              <strong>{billing.plan.name}</strong>
++              <span>{used} / {limit} {isNepali ? "आजका सन्देश" : "messages used today"}</span>
++            </div>
++            <div className="nai-usage-track"><span style={{ width: `${usagePercent}%` }} /></div>
++            <small>{billing.subscription?.expires_at ? `${isNepali ? "समाप्ति" : "Renews / expires"}: ${new Date(billing.subscription.expires_at).toLocaleDateString()}` : (isNepali ? "निःशुल्क योजना" : "Free plan")}</small>
++          </div>
++        )}
++
++        {error && <div className="nai-billing-alert" role="status">{error}{/sign in|लगइन/i.test(error) && <button type="button" className="nai-plan-button" onClick={onRequireLogin}>{isNepali ? "लगइन" : "Sign in"}</button>}</div>}
++        <div className="nai-plan-grid">
++          {plans.map((plan) => {
++            const active = currentPlan === plan.id;
++            return (
++              <article className={`nai-plan-card ${plan.id === "premium" ? "is-featured" : ""} ${active ? "is-current" : ""}`} key={plan.id}>
++                <div className="nai-plan-top"><h3>{plan.name}</h3>{active && <span className="nai-plan-tag">{isNepali ? "हालको" : "CURRENT"}</span>}</div>
++                <div className="nai-plan-price">Rs. {Number(plan.price).toLocaleString("en-IN")}<small>/ {isNepali ? "महिना" : "month"}</small></div>
++                <p className="nai-plan-limit">{Number(plan.dailyMessages).toLocaleString()} {isNepali ? "सन्देश / दिन" : "messages per day"}</p>
++                <ul>
++                  <li>{plan.id === "free" ? "Everyday AI assistance" : "More detailed AI responses"}</li>
++                  <li>{plan.id === "free" ? "Standard response style" : "Advanced explanations and examples"}</li>
++                  <li>{plan.id === "ultimate" ? "Highest available usage tier" : "Daily usage allowance"}</li>
++                </ul>
++                {plan.id === "free" ? (
++                  <button className="nai-plan-button secondary" type="button" disabled>{active ? (isNepali ? "तपाईंको योजना" : "Your plan") : (isNepali ? "निःशुल्क" : "Free")}</button>
++                ) : (
++                  <button className="nai-plan-button" type="button" disabled={active || Boolean(busyPlan)} onClick={() => startPayment(plan.id)}>
++                    {busyPlan === plan.id ? (isNepali ? "जडान हुँदैछ..." : "Connecting...") : active ? (isNepali ? "सक्रिय" : "Active") : (isNepali ? "eSewa बाट अपग्रेड" : "Continue with eSewa")}
++                  </button>
++                )}
++              </article>
++            );
++          })}
++        </div>
++        <footer className="nai-billing-footer">{isNepali ? "भुक्तानी eSewa मार्फत प्रमाणित भएपछि मात्र योजना सक्रिय हुन्छ।" : "Your plan activates only after the payment is verified by the server. Monthly renewal is manual."}</footer>
++      </section>
++    </div>
++  );
++}
+diff --git a/src/addons/TuNoticeCenter.jsx b/src/addons/TuNoticeCenter.jsx
+new file mode 100644
+index 0000000..180a761
+--- /dev/null
++++ b/src/addons/TuNoticeCenter.jsx
+@@ -0,0 +1,67 @@
++import { useEffect, useState } from "react";
++import "./addons.css";
++
++const SEEN_KEY = "nepal-ai:tu-notice-seen:v1";
++
++export default function TuNoticeCenter({ language = "en", onNewNotices }) {
++  const [notices, setNotices] = useState([]);
++  const [loading, setLoading] = useState(true);
++  const [error, setError] = useState("");
++  const [lastChecked, setLastChecked] = useState(null);
++  const [newCount, setNewCount] = useState(0);
++  const isNepali = language === "ne";
++
++  async function refresh({ announce = true } = {}) {
++    try {
++      const response = await fetch("/api/tu/notices", { cache: "no-store" });
++      const result = await response.json();
++      if (!response.ok) throw new Error(result.error || "Could not check TU notices.");
++      const incoming = Array.isArray(result.notices) ? result.notices : [];
++      const seen = new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || "[]"));
++      const fresh = incoming.filter((notice) => !seen.has(notice.id));
++      setNotices(incoming);
++      setLastChecked(result.checkedAt || new Date().toISOString());
++      setError("");
++      if (announce && seen.size > 0 && fresh.length) {
++        setNewCount(fresh.length);
++        onNewNotices?.(fresh);
++      }
++      const nextSeen = [...new Set([...seen, ...incoming.map((notice) => notice.id)])].slice(-500);
++      localStorage.setItem(SEEN_KEY, JSON.stringify(nextSeen));
++    } catch (err) {
++      setError(err.message);
++    } finally {
++      setLoading(false);
++    }
++  }
++
++  useEffect(() => {
++    refresh({ announce: true });
++    const timer = window.setInterval(() => refresh({ announce: true }), 30 * 60 * 1000);
++    return () => window.clearInterval(timer);
++  }, []);
++
++  return (
++    <section className="nai-notice-panel">
++      <header className="nai-notice-header">
++        <div><span className="nai-eyebrow">TRIBHUVAN UNIVERSITY</span><h3>{isNepali ? "क्याम्पस सूचना" : "Campus notices"}</h3><p>{isNepali ? "आधिकारिक क्याम्पस सूचना पृष्ठहरू" : "Official campus notice pages"}</p></div>
++        <button type="button" className="nai-notice-refresh" onClick={() => refresh({ announce: true })} disabled={loading}>{loading ? "…" : isNepali ? "रिफ्रेस" : "Refresh"}</button>
++      </header>
++      {newCount > 0 && <p className="nai-notice-new" role="status">{isNepali ? `${newCount} नयाँ सूचना भेटियो।` : `${newCount} new notice(s) found.`}</p>}
++      {error && <p className="nai-billing-alert">{error}</p>}
++      {loading && notices.length === 0 && <p>{isNepali ? "सूचना जाँच हुँदैछ…" : "Checking official notice pages…"}</p>}
++      {!loading && !error && notices.length === 0 && <p>{isNepali ? "अहिले सूचना प्राप्त भएन।" : "No notices could be extracted right now."}</p>}
++      <div className="nai-notice-list">
++        {notices.slice(0, 12).map((notice) => (
++          <a className="nai-notice-item" href={notice.url} target="_blank" rel="noreferrer" key={notice.id}>
++            <span className="nai-notice-source">{notice.institution}</span>
++            <strong>{notice.title}</strong>
++            {notice.dateText && <small>{notice.dateText}</small>}
++          </a>
++        ))}
++      </div>
++      {lastChecked && <small className="nai-muted">{isNepali ? "अन्तिम जाँच" : "Last checked"}: {new Date(lastChecked).toLocaleString()}</small>}
++      <small className="nai-muted">{isNepali ? "नयाँ सूचना जाँच एप खुला हुँदा प्रत्येक ३० मिनेटमा हुन्छ।" : "New notices are checked every 30 minutes while NEPAL AI is open."}</small>
++    </section>
++  );
++}
+diff --git a/src/addons/TuNoticeWatcher.jsx b/src/addons/TuNoticeWatcher.jsx
+new file mode 100644
+index 0000000..57e5398
+--- /dev/null
++++ b/src/addons/TuNoticeWatcher.jsx
+@@ -0,0 +1,36 @@
++import { useEffect } from "react";
++
++const SEEN_KEY = "nepal-ai:tu-notice-seen:v1";
++
++export default function TuNoticeWatcher({ onNewNotices }) {
++  useEffect(() => {
++    let stopped = false;
++    async function check() {
++      try {
++        const response = await fetch("/api/tu/notices", { cache: "no-store" });
++        if (!response.ok) return;
++        const data = await response.json();
++        if (stopped || !Array.isArray(data.notices)) return;
++        let seen = [];
++        try { seen = JSON.parse(localStorage.getItem(SEEN_KEY) || "null"); } catch {}
++        // First visit establishes a baseline so users are not alerted about every old notice.
++        if (!Array.isArray(seen)) {
++          localStorage.setItem(SEEN_KEY, JSON.stringify(data.notices.map((item) => item.id).slice(-500)));
++          return;
++        }
++        const known = new Set(seen);
++        const fresh = data.notices.filter((item) => !known.has(item.id));
++        if (fresh.length) {
++          onNewNotices?.(fresh);
++          localStorage.setItem(SEEN_KEY, JSON.stringify([...new Set([...seen, ...data.notices.map((item) => item.id)])].slice(-500)));
++        }
++      } catch {
++        // A notice site can be temporarily unavailable; retry on the next interval.
++      }
++    }
++    check();
++    const timer = window.setInterval(check, 30 * 60 * 1000);
++    return () => { stopped = true; window.clearInterval(timer); };
++  }, [onNewNotices]);
++  return null;
++}
+diff --git a/src/addons/VoicePicker.jsx b/src/addons/VoicePicker.jsx
+new file mode 100644
+index 0000000..fe64141
+--- /dev/null
++++ b/src/addons/VoicePicker.jsx
+@@ -0,0 +1,66 @@
++import { useEffect, useState } from "react";
++import "./addons.css";
++
++const STORAGE_KEY = "nepal-ai:preferred-voice:v1";
++
++export function getPreferredVoiceSettings() {
++  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); }
++  catch { return {}; }
++}
++
++export function speakWithPreferredVoice(content, language = "en") {
++  if (!("speechSynthesis" in window)) throw new Error("Speech synthesis is not supported in this browser.");
++  const settings = getPreferredVoiceSettings();
++  const utterance = new SpeechSynthesisUtterance(content);
++  const voices = window.speechSynthesis.getVoices();
++  const locale = settings.language || (language === "ne" ? "ne-NP" : "en-US");
++  const matchingLanguage = voices.filter((voice) => voice.lang.toLowerCase().startsWith(locale.slice(0, 2).toLowerCase()));
++  const candidates = matchingLanguage.length ? matchingLanguage : voices;
++  const genderPattern = settings.gender === "female" ? /female|woman|zira|samantha|karen|susan|aria|jenny|google.*female/i : /male|man|david|guy|daniel|alex|google.*male/i;
++  const selected = candidates.find((voice) => genderPattern.test(voice.name)) || candidates.find((voice) => voice.default) || candidates[0];
++  if (selected) utterance.voice = selected;
++  utterance.lang = selected?.lang || locale;
++  window.speechSynthesis.cancel();
++  window.speechSynthesis.speak(utterance);
++}
++
++export default function VoicePicker({ language = "en" }) {
++  const [voices, setVoices] = useState([]);
++  const [gender, setGender] = useState(() => getPreferredVoiceSettings().gender || "female");
++  const [locale, setLocale] = useState(() => getPreferredVoiceSettings().language || (language === "ne" ? "ne-NP" : "en-US"));
++  const [message, setMessage] = useState("");
++
++  useEffect(() => {
++    if (!("speechSynthesis" in window)) return;
++    const update = () => setVoices(window.speechSynthesis.getVoices());
++    update();
++    window.speechSynthesis.addEventListener?.("voiceschanged", update);
++    return () => window.speechSynthesis.removeEventListener?.("voiceschanged", update);
++  }, []);
++
++  function save(nextGender = gender, nextLocale = locale) {
++    localStorage.setItem(STORAGE_KEY, JSON.stringify({ gender: nextGender, language: nextLocale }));
++    setMessage(language === "ne" ? "आवाज सेटिङ सुरक्षित भयो।" : "Voice preference saved.");
++  }
++
++  const languageChoices = [...new Map(voices.map((voice) => [voice.lang, voice.lang])).keys()];
++  return (
++    <section className="nai-voice-picker">
++      <div><strong>{language === "ne" ? "आवाज" : "Voice"}</strong><p>{language === "ne" ? "उपलब्ध आवाजबाट छान्नुहोस्" : "Choose a voice available on this device"}</p></div>
++      <label>{language === "ne" ? "आवाजको प्रकार" : "Voice style"}
++        <select value={gender} onChange={(event) => { setGender(event.target.value); save(event.target.value, locale); }}>
++          <option value="female">{language === "ne" ? "महिला आवाज" : "Female voice"}</option>
++          <option value="male">{language === "ne" ? "पुरुष आवाज" : "Male voice"}</option>
++        </select>
++      </label>
++      <label>{language === "ne" ? "भाषा / उच्चारण" : "Language / accent"}
++        <select value={locale} onChange={(event) => { setLocale(event.target.value); save(gender, event.target.value); }}>
++          {[...new Set([language === "ne" ? "ne-NP" : "en-US", "en-GB", ...languageChoices])].map((value) => <option key={value} value={value}>{value}</option>)}
++        </select>
++      </label>
++      <button type="button" className="nai-voice-test" onClick={() => { try { speakWithPreferredVoice(language === "ne" ? "नमस्ते, म नेपाल एआई हुँ।" : "Hello, this is NEPAL AI.", language); setMessage(""); } catch (error) { setMessage(error.message); } }}>{language === "ne" ? "आवाज परीक्षण" : "Test voice"}</button>
++      {message && <small role="status">{message}</small>}
++      <small>{language === "ne" ? "उपलब्ध आवाज ब्राउजर र उपकरणअनुसार फरक हुन सक्छ।" : "Available voices depend on the user's browser and operating system."}</small>
++    </section>
++  );
++}
+diff --git a/src/addons/addons.css b/src/addons/addons.css
+new file mode 100644
+index 0000000..6210ab6
+--- /dev/null
++++ b/src/addons/addons.css
+@@ -0,0 +1,6 @@
++/* Additive NEPAL AI components. Import this file only from the addon components. */
++.nai-modal-backdrop{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;padding:18px;background:rgba(4,10,18,.66);backdrop-filter:blur(10px)}
++.nai-billing-modal{width:min(1040px,100%);max-height:min(92dvh,900px);overflow:auto;border:1px solid var(--border,rgba(128,145,165,.22));border-radius:24px;background:var(--panel,#101923);color:var(--text,#f5f7fa);box-shadow:0 28px 90px rgba(0,0,0,.36);padding:clamp(18px,3vw,30px)}
++.nai-billing-header{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:22px}.nai-billing-header h2{font-size:clamp(23px,4vw,34px);letter-spacing:-.04em;margin:7px 0}.nai-billing-header p,.nai-notice-header p{margin:0;color:var(--muted,#9aa8b7);font-size:14px}.nai-eyebrow,.nai-muted{display:block;color:var(--muted,#9aa8b7);font-size:10px;letter-spacing:.13em;font-weight:800}.nai-close{width:38px;height:38px;border:1px solid var(--border,rgba(128,145,165,.25));border-radius:12px;background:transparent;color:inherit;font-size:25px;cursor:pointer}.nai-current-plan{padding:15px 17px;border:1px solid var(--border,rgba(128,145,165,.2));border-radius:16px;margin-bottom:18px;background:var(--surface,rgba(128,145,165,.07))}.nai-current-plan>div:first-child{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.nai-current-plan strong{font-size:16px}.nai-current-plan span:not(.nai-muted){font-size:12px;color:var(--muted,#9aa8b7)}.nai-usage-track{height:7px;border-radius:99px;background:rgba(128,145,165,.18);overflow:hidden;margin:12px 0 8px}.nai-usage-track span{display:block;height:100%;border-radius:inherit;background:#36b77a}.nai-current-plan small{color:var(--muted,#9aa8b7)}.nai-plan-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.nai-plan-card{display:flex;flex-direction:column;min-width:0;padding:17px;border:1px solid var(--border,rgba(128,145,165,.2));border-radius:17px;background:var(--surface,rgba(128,145,165,.045))}.nai-plan-card.is-featured{border-color:rgba(48,184,125,.65);box-shadow:0 0 0 1px rgba(48,184,125,.13)}.nai-plan-card.is-current{background:rgba(48,184,125,.075)}.nai-plan-top{display:flex;align-items:center;justify-content:space-between;gap:8px}.nai-plan-top h3{font-size:16px;margin:0}.nai-plan-tag{font-size:9px;font-weight:800;color:#36b77a;letter-spacing:.08em}.nai-plan-price{font-size:clamp(20px,2vw,27px);font-weight:800;letter-spacing:-.04em;margin:15px 0 4px;white-space:nowrap}.nai-plan-price small{font-size:11px;font-weight:500;letter-spacing:0;color:var(--muted,#9aa8b7)}.nai-plan-limit{font-size:12px;color:#36b77a;font-weight:700;margin:0 0 13px}.nai-plan-card ul{padding-left:17px;margin:0 0 18px;color:var(--muted,#9aa8b7);font-size:12px;line-height:1.65;flex:1}.nai-plan-button{width:100%;min-height:42px;border:0;border-radius:11px;background:#219c68;color:#fff;font-weight:750;cursor:pointer;padding:9px}.nai-plan-button:disabled{opacity:.58;cursor:not-allowed}.nai-plan-button.secondary{background:var(--surface-2,rgba(128,145,165,.14));color:inherit}.nai-billing-alert{border:1px solid rgba(222,157,64,.3);background:rgba(222,157,64,.09);color:var(--text,#f5f7fa);padding:10px 12px;border-radius:12px;font-size:13px}.nai-billing-footer{margin-top:17px;color:var(--muted,#9aa8b7);font-size:11px;line-height:1.5}.nai-voice-picker,.nai-notice-panel{display:grid;gap:12px;padding:16px;border:1px solid var(--border,rgba(128,145,165,.2));border-radius:16px;background:var(--surface,rgba(128,145,165,.05));color:var(--text,inherit)}.nai-voice-picker>div p{margin:4px 0 0;color:var(--muted,#9aa8b7);font-size:12px}.nai-voice-picker label{display:grid;gap:6px;font-size:12px;color:var(--muted,#9aa8b7)}.nai-voice-picker select{width:100%;min-height:40px;border:1px solid var(--border,rgba(128,145,165,.25));border-radius:10px;padding:8px 10px;background:var(--panel,#101923);color:var(--text,inherit)}.nai-voice-test,.nai-notice-refresh{justify-self:start;border:1px solid var(--border,rgba(128,145,165,.25));border-radius:10px;padding:9px 13px;background:var(--surface-2,rgba(128,145,165,.12));color:inherit;font-weight:700;cursor:pointer}.nai-voice-picker small,.nai-muted{color:var(--muted,#9aa8b7);font-size:11px;line-height:1.5}.nai-notice-header{display:flex;justify-content:space-between;align-items:center;gap:12px}.nai-notice-header h3{font-size:19px;margin:5px 0}.nai-notice-list{display:grid;gap:8px}.nai-notice-item{display:grid;gap:5px;padding:12px;border:1px solid var(--border,rgba(128,145,165,.16));border-radius:12px;text-decoration:none;color:inherit;background:var(--panel,rgba(128,145,165,.035));transition:border-color .18s,transform .18s}.nai-notice-item:hover{border-color:rgba(48,184,125,.55);transform:translateY(-1px)}.nai-notice-source{font-size:10px;color:#36b77a;font-weight:800;letter-spacing:.04em}.nai-notice-item strong{font-size:13px;line-height:1.45}.nai-notice-item small{font-size:11px;color:var(--muted,#9aa8b7)}.nai-notice-new{margin:0;padding:9px 11px;border-radius:10px;background:rgba(48,184,125,.1);color:#36b77a;font-size:12px;font-weight:700}
++@media(max-width:850px){.nai-plan-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.nai-billing-modal{border-radius:19px}}
++@media(max-width:520px){.nai-modal-backdrop{padding:0;align-items:end}.nai-billing-modal{width:100%;max-height:94dvh;border-radius:22px 22px 0 0;padding:18px 14px calc(18px + env(safe-area-inset-bottom))}.nai-plan-grid{grid-template-columns:1fr 1fr;gap:8px}.nai-plan-card{padding:12px}.nai-plan-card ul{font-size:11px;padding-left:14px}.nai-plan-price{font-size:19px}.nai-plan-price small{font-size:10px}.nai-plan-top h3{font-size:14px}.nai-plan-button{font-size:11px;min-height:40px}.nai-current-plan>div:first-child{gap:8px}.nai-notice-header{align-items:flex-start}.nai-notice-refresh{font-size:11px;padding:8px 10px}}
+diff --git a/src/styles.css b/src/styles.css
+index 0c0be7a..f11c7b5 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -8095,3 +8095,20 @@ body { overflow:hidden; }
+   outline: 2px solid #9bc5ff;
+   outline-offset: 2px;
+ }
++
++
++/* NEPAL AI additive upgrade controls — appended without replacing existing design */
++.nai-upgrade-cta{display:flex;align-items:center;gap:10px;width:100%;padding:11px 12px;margin:0 0 8px;border:1px solid rgba(42,180,119,.35);border-radius:13px;background:linear-gradient(110deg,rgba(39,171,112,.16),rgba(39,171,112,.045));color:var(--text);text-align:left;cursor:pointer;transition:transform .18s,border-color .18s,box-shadow .18s}
++.nai-upgrade-cta:hover,.nai-upgrade-cta.is-nudged{border-color:rgba(42,180,119,.8);box-shadow:0 0 0 3px rgba(42,180,119,.09);transform:translateY(-1px)}
++.nai-upgrade-plus{display:grid;place-items:center;flex:0 0 31px;height:31px;border-radius:10px;background:#239d6b;color:white;font-size:22px;font-weight:800}
++.nai-upgrade-cta strong,.nai-upgrade-cta small{display:block}.nai-upgrade-cta strong{font-size:12px}.nai-upgrade-cta small{margin-top:2px;color:var(--muted);font-size:10px}.nai-voice-settings-toggle{width:100%;padding:7px 9px;margin:0 0 8px;border:1px solid var(--border);border-radius:10px;background:transparent;color:var(--muted);font-size:11px;text-align:left;cursor:pointer}.nai-notice-dialog{width:min(720px,100%)}
++@media(max-width:900px){.nai-upgrade-cta{min-height:46px}.nai-voice-settings-toggle{min-height:40px}.nai-notice-dialog{width:100%}}
++
++/* Keep the new sidebar actions stacked inside the existing narrow sidebar. */
++.app .sidebar-foot{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-end;gap:7px;min-width:0}
++.app .sidebar-foot .sidebar-founder{align-self:center}
++.app .sidebar-foot.has-account .sidebar-account{align-self:stretch;width:100%;justify-content:flex-start;padding-top:5px}
++.app .sidebar-foot .nai-voice-picker{max-height:34vh;overflow:auto}
++.app.is-sidebar-collapsed .nai-upgrade-cta{justify-content:center;padding:8px 4px}
++.app.is-sidebar-collapsed .nai-upgrade-cta>span:not(.nai-upgrade-plus),.app.is-sidebar-collapsed .nai-voice-settings-toggle,.app.is-sidebar-collapsed .nai-voice-picker{display:none}
++@media(max-width:900px){.app .sidebar-foot{gap:6px}.app .sidebar-foot .nai-voice-picker{max-height:28vh}}

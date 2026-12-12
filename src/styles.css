@@ -25,6 +25,151 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
+/* FIX: Subscription plan cards readability */
+
+/* Light plan cards */
+.nai-plan-card:not(.is-current) {
+  background: #ffffff !important;
+  color: #172033 !important;
+}
+
+/* Plan names */
+.nai-plan-card:not(.is-current) .nai-plan-top h3 {
+  color: #172033 !important;
+}
+
+/* Prices */
+.nai-plan-card:not(.is-current) .nai-plan-price {
+  color: #111827 !important;
+}
+
+.nai-plan-card:not(.is-current) .nai-plan-price small {
+  color: #64748b !important;
+}
+
+/* Features and descriptions */
+.nai-plan-card:not(.is-current) ul {
+  color: #526071 !important;
+}
+
+/* Current plan stays dark */
+.nai-plan-card.is-current {
+  color: #f8fafc !important;
+}
+
+.nai-plan-card.is-current h3,
+.nai-plan-card.is-current .nai-plan-price {
+  color: #ffffff !important;
+}
+
+/* Keep green highlights */
+.nai-plan-limit,
+.nai-plan-tag {
+  color: #159b68 !important;
+}
+
+/* Keep payment buttons readable */
+.nai-plan-button {
+  color: #ffffff !important;
+}
+
+/* Hide usage progress for the Free plan */
+.nai-billing-modal:has(.nai-plan-card.is-current:first-child)
+  .nai-usage-progress {
+  display: none !important;
+}
+
+/* NEPAL AI - TU Notices readability fix */
+
+.nai-notice-panel {
+  background: #f8fafc !important;
+  color: #172033 !important;
+  border: 1px solid #dbe3ed !important;
+  padding: 22px !important;
+  border-radius: 18px !important;
+}
+
+.nai-notice-panel * {
+  text-shadow: none !important;
+}
+
+.nai-notice-header h3 {
+  color: #172033 !important;
+  font-weight: 800 !important;
+}
+
+.nai-notice-header p {
+  color: #526174 !important;
+}
+
+.nai-notice-panel .nai-eyebrow {
+  color: #16865b !important;
+}
+
+.nai-notice-panel .nai-notice-item {
+  background: #ffffff !important;
+  color: #172033 !important;
+  border: 1px solid #dce4ed !important;
+  padding: 15px !important;
+}
+
+.nai-notice-panel .nai-notice-item strong {
+  color: #172033 !important;
+  font-size: 14px !important;
+  line-height: 1.6 !important;
+  font-weight: 700 !important;
+}
+
+.nai-notice-panel .nai-notice-item small {
+  color: #64748b !important;
+}
+
+.nai-notice-panel .nai-notice-source {
+  color: #16865b !important;
+  font-weight: 800 !important;
+}
+
+.nai-notice-panel .nai-muted,
+.nai-notice-panel > small {
+  color: #526174 !important;
+}
+
+.nai-notice-panel .nai-notice-refresh {
+  background: #16865b !important;
+  color: #ffffff !important;
+  border: none !important;
+}
+
+.nai-notice-panel .nai-notice-new {
+  background: #dcfce7 !important;
+  color: #166534 !important;
+}
+
+.nai-notice-panel .nai-billing-alert {
+  background: #fff1f2 !important;
+  color: #9f1239 !important;
+  border-color: #fecdd3 !important;
+}
+
+.nai-notice-panel a:hover {
+  border-color: #16a36b !important;
+}
+
+@media (max-width: 600px) {
+  .nai-notice-panel {
+    padding: 14px !important;
+  }
+
+  .nai-notice-panel .nai-notice-item {
+    padding: 12px !important;
+  }
+
+  .nai-notice-panel .nai-notice-item strong {
+    font-size: 13px !important;
+  }
+}
+
+
 *,
 *::before,
 *::after {
@@ -8094,4 +8239,62 @@ body { overflow:hidden; }
 .app[data-theme="dark"] .artifact-workspace button:focus-visible {
   outline: 2px solid #9bc5ff;
   outline-offset: 2px;
+}
+
+
+/* NEPAL AI additive upgrade controls — appended without replacing existing design */
+.nai-upgrade-cta{display:flex;align-items:center;gap:10px;width:100%;padding:11px 12px;margin:0 0 8px;border:1px solid rgba(42,180,119,.35);border-radius:13px;background:linear-gradient(110deg,rgba(39,171,112,.16),rgba(39,171,112,.045));color:var(--text);text-align:left;cursor:pointer;transition:transform .18s,border-color .18s,box-shadow .18s}
+.nai-upgrade-cta:hover,.nai-upgrade-cta.is-nudged{border-color:rgba(42,180,119,.8);box-shadow:0 0 0 3px rgba(42,180,119,.09);transform:translateY(-1px)}
+.nai-upgrade-plus{display:grid;place-items:center;flex:0 0 31px;height:31px;border-radius:10px;background:#239d6b;color:white;font-size:22px;font-weight:800}
+.nai-upgrade-cta strong,.nai-upgrade-cta small{display:block}.nai-upgrade-cta strong{font-size:12px}.nai-upgrade-cta small{margin-top:2px;color:var(--muted);font-size:10px}.nai-voice-settings-toggle{width:100%;padding:7px 9px;margin:0 0 8px;border:1px solid var(--border);border-radius:10px;background:transparent;color:var(--muted);font-size:11px;text-align:left;cursor:pointer}.nai-notice-dialog{width:min(720px,100%)}
+@media(max-width:900px){.nai-upgrade-cta{min-height:46px}.nai-voice-settings-toggle{min-height:40px}.nai-notice-dialog{width:100%}}
+
+/* Keep the new sidebar actions stacked inside the existing narrow sidebar. */
+.app .sidebar-foot{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-end;gap:7px;min-width:0}
+.app .sidebar-foot .sidebar-founder{align-self:center}
+.app .sidebar-foot.has-account .sidebar-account{align-self:stretch;width:100%;justify-content:flex-start;padding-top:5px}
+.app .sidebar-foot .nai-voice-picker{max-height:34vh;overflow:auto}
+.app.is-sidebar-collapsed .nai-upgrade-cta{justify-content:center;padding:8px 4px}
+.app.is-sidebar-collapsed .nai-upgrade-cta>span:not(.nai-upgrade-plus),.app.is-sidebar-collapsed .nai-voice-settings-toggle,.app.is-sidebar-collapsed .nai-voice-picker{display:none}
+@media(max-width:900px){.app .sidebar-foot{gap:6px}.app .sidebar-foot .nai-voice-picker{max-height:28vh}}
+
+
+/* Khalti checkout branding */
+.nai-billing-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.nai-khalti-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #5d2e8e;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+.nai-khalti-brand strong { font-weight: 800; }
+.nai-khalti-mark {
+  display: inline-grid;
+  width: 25px;
+  height: 25px;
+  place-items: center;
+  border-radius: 8px;
+  background: #5d2e8e;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 900;
+  line-height: 1;
+}
+.nai-khalti-secure {
+  margin-left: 4px;
+  color: #7b7e88;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+.nai-plan-button:not(:disabled):hover {
+  filter: brightness(.96);
 }
