@@ -1,5 +1,6 @@
 import express from "express";
 import {
+  createHmac,
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
@@ -11,16 +12,53 @@ export const NEPAL_AI_PLANS = Object.freeze({
   ultimate: { id: "ultimate", name: "Ultimate", price: 4000, dailyMessages: 1000, style: "Provide comprehensive, expert-level work appropriate to the task: rigorous analysis, edge cases, implementation details, alternatives, verification steps and a concise executive summary. Do not fabricate capabilities or facts." },
 });
 
-const KHALTI_SANDBOX_API = "https://dev.khalti.com/api/v2";
-const KHALTI_LIVE_API = "https://khalti.com/api/v2";
+const ESEWA_UAT_PAYMENT_URL = "https://rc-epay.esewa.com.np/api/epay/main/v2/form";
+const ESEWA_LIVE_PAYMENT_URL = "https://epay.esewa.com.np/api/epay/main/v2/form";
+const ESEWA_UAT_STATUS_URL = "https://rc.esewa.com.np/api/epay/transaction/status/";
+const ESEWA_LIVE_STATUS_URL = "https://esewa.com.np/api/epay/transaction/status/";
 
-function getGatewayConfig() {
-  const live = process.env.KHALTI_ENV === "production";
+function getEsewaConfig() {
+  const live = process.env.ESEWA_ENV === "production";
   return {
     live,
-    secret: process.env.KHALTI_SECRET_KEY?.trim() || "",
-    apiBase: live ? KHALTI_LIVE_API : KHALTI_SANDBOX_API,
+    secret: process.env.ESEWA_SECRET_KEY?.trim() || "",
+    productCode: process.env.ESEWA_PRODUCT_CODE?.trim() || (live ? "" : "EPAYTEST"),
+    paymentUrl: live ? ESEWA_LIVE_PAYMENT_URL : ESEWA_UAT_PAYMENT_URL,
+    statusUrl: live ? ESEWA_LIVE_STATUS_URL : ESEWA_UAT_STATUS_URL,
   };
+}
+
+function createEsewaSignature(message, secret) {
+  return createHmac("sha256", secret).update(message, "utf8").digest("base64");
+}
+
+function isValidEsewaResponseSignature(data, secret) {
+  if (!data || typeof data !== "object" || typeof data.signature !== "string") {
+    return false;
+  }
+
+  const names = typeof data.signed_field_names === "string"
+    ? data.signed_field_names.split(",").map((name) => name.trim()).filter(Boolean)
+    : [];
+
+  if (!names.length || names.length > 20 || !names.includes("transaction_uuid") || !names.includes("total_amount")) {
+    return false;
+  }
+
+  const values = [];
+  for (const name of names) {
+    if (!/^[a-zA-Z0-9_]+$/.test(name) || !Object.prototype.hasOwnProperty.call(data, name)) {
+      return false;
+    }
+    const value = data[name];
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      return false;
+    }
+    values.push(`${name}=${String(value)}`);
+  }
+
+  const expected = createEsewaSignature(values.join(","), secret);
+  return safeEqualText(expected, data.signature);
 }
 
 function safeEqualText(left, right) {
@@ -214,133 +252,174 @@ export function installBillingAddon(app, dependencies) {
     }
   });
 
-  app.post("/api/billing/khalti/initiate", express.json({ limit: "10kb" }), async (request, response) => {
+  app.post("/api/billing/esewa/initiate", express.json({ limit: "10kb" }), async (request, response) => {
     try {
       const user = await requireUser(request, response);
       if (!user) return;
+
       const plan = NEPAL_AI_PLANS[request.body?.planId];
       if (!plan || plan.id === "free") {
         return response.status(400).json({ error: "Choose a paid plan." });
       }
 
-      const gateway = getGatewayConfig();
-      if (!gateway.secret) {
-        return response.status(503).json({ error: "Khalti secret key is not configured on the server." });
+      const gateway = getEsewaConfig();
+      if (!gateway.secret || !gateway.productCode) {
+        return response.status(503).json({
+          error: "eSewa credentials are not configured. Add ESEWA_PRODUCT_CODE and ESEWA_SECRET_KEY to the server environment.",
+        });
       }
 
-      const appUrl = process.env.APP_URL?.trim()?.replace(/\/$/, "");
-      if (!appUrl || !/^https:\/\//i.test(appUrl)) {
-        return response.status(503).json({ error: "Set APP_URL to your public HTTPS application URL." });
+      // Local UAT can use the Vite origin because the user's browser returns
+      // to localhost after checkout. Production always requires HTTPS.
+      const configuredAppUrl = process.env.APP_URL?.trim()?.replace(/\/+$/, "") || "";
+      let appUrl = "";
+      try {
+        const parsedAppUrl = new URL(configuredAppUrl);
+        const isLocalHost = ["localhost", "127.0.0.1"].includes(parsedAppUrl.hostname);
+        const isLocalUat = !gateway.live && parsedAppUrl.protocol === "http:" && isLocalHost;
+        const isHttps = parsedAppUrl.protocol === "https:";
+        if (
+          (!isHttps && !isLocalUat) ||
+          parsedAppUrl.username ||
+          parsedAppUrl.password ||
+          parsedAppUrl.search ||
+          parsedAppUrl.hash
+        ) {
+          throw new Error("Invalid application URL");
+        }
+        appUrl = parsedAppUrl.origin;
+      } catch {
+        return response.status(503).json({
+          error: gateway.live
+            ? "Set APP_URL to your public HTTPS application URL."
+            : "For local UAT set APP_URL=http://localhost:5173, or use your public HTTPS URL.",
+        });
       }
 
       const pool = getDatabasePool();
       await ensureBillingTables(pool);
-      const purchaseOrderId = `NA-${randomUUID()}`;
-      const amountPaisa = Math.round(Number(plan.price) * 100);
-      if (!Number.isSafeInteger(amountPaisa) || amountPaisa < 1000) {
-        return response.status(400).json({ error: "The selected plan amount is not valid for Khalti checkout." });
+
+      // eSewa accepts only letters, numbers and hyphens in transaction_uuid.
+      const transactionUuid = `NA-${randomUUID()}`;
+      const totalAmount = Number(plan.price).toFixed(2);
+      const amountInMinorUnits = Math.round(Number(totalAmount) * 100);
+      if (!Number.isSafeInteger(amountInMinorUnits) || amountInMinorUnits < 1000) {
+        return response.status(400).json({ error: "The selected plan amount is not valid for eSewa checkout." });
       }
 
-      const insert = await pool.query(
-        `INSERT INTO app_payments (id, user_id, transaction_uuid, plan_id, amount, status)
-         VALUES ($1, $2, $3, $4, $5, 'pending')
-         RETURNING id`,
-        [randomUUID(), user.id, purchaseOrderId, plan.id, plan.price.toFixed(2)],
-      );
-
-      const khaltiResponse = await fetch(`${gateway.apiBase}/epayment/initiate/`, {
-        method: "POST",
-        headers: {
-          Authorization: `Key ${gateway.secret}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          return_url: `${appUrl}/api/billing/khalti/return`,
-          website_url: `${appUrl}/`,
-          amount: amountPaisa,
-          purchase_order_id: purchaseOrderId,
-          purchase_order_name: `NEPAL AI ${plan.name} monthly membership`,
-          customer_info: {
-            name: user.name || "NEPAL AI member",
-            email: user.email,
-          },
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-      const khaltiData = await khaltiResponse.json().catch(() => ({}));
-      if (!khaltiResponse.ok || !khaltiData.pidx || !khaltiData.payment_url) {
-        await pool.query(
-          `UPDATE app_payments SET status = 'failed' WHERE id = $1 AND status = 'pending'`,
-          [insert.rows[0].id],
-        );
-        console.error("KHALTI INITIATE REJECTED:", khaltiData);
-        return response.status(502).json({ error: khaltiData.detail || "Khalti could not start the payment. Please try again." });
-      }
-
-      // Store Khalti's pidx against this exact pending order before redirecting.
       await pool.query(
-        `UPDATE app_payments SET provider_ref = $1 WHERE id = $2 AND status = 'pending'`,
-        [khaltiData.pidx, insert.rows[0].id],
+        `INSERT INTO app_payments (id, user_id, transaction_uuid, plan_id, amount, status)
+         VALUES ($1, $2, $3, $4, $5, 'pending')`,
+        [randomUUID(), user.id, transactionUuid, plan.id, totalAmount],
       );
-      response.json({ paymentUrl: khaltiData.payment_url });
+
+      const signedFieldNames = "total_amount,transaction_uuid,product_code";
+      const signatureMessage =
+        `total_amount=${totalAmount},transaction_uuid=${transactionUuid},product_code=${gateway.productCode}`;
+      const signature = createEsewaSignature(signatureMessage, gateway.secret);
+
+      const formFields = {
+        amount: totalAmount,
+        tax_amount: "0",
+        total_amount: totalAmount,
+        transaction_uuid: transactionUuid,
+        product_code: gateway.productCode,
+        product_service_charge: "0",
+        product_delivery_charge: "0",
+        success_url: `${appUrl}/api/billing/esewa/success`,
+        failure_url: `${appUrl}/api/billing/esewa/failure?transaction_uuid=${encodeURIComponent(transactionUuid)}`,
+        signed_field_names: signedFieldNames,
+        signature,
+        "properties[customer_name]": String(user.name || "NEPAL AI member").slice(0, 100),
+      };
+
+      response.json({ paymentUrl: gateway.paymentUrl, formFields });
     } catch (error) {
-      console.error("KHALTI INITIATE FAILED:", error);
-      response.status(503).json({ error: "Could not start Khalti payment. Please try again." });
+      console.error("ESEWA INITIATE FAILED:", error);
+      response.status(503).json({ error: "Could not start eSewa payment. Please try again." });
     }
   });
 
-  app.get("/api/billing/khalti/return", async (request, response) => {
+  app.get("/api/billing/esewa/success", async (request, response) => {
     const billingRedirect = (result) => response.redirect(`/?billing=${encodeURIComponent(result)}`);
+
     try {
-      const pidx = typeof request.query.pidx === "string" ? request.query.pidx.trim() : "";
-      const purchaseOrderId = typeof request.query.purchase_order_id === "string"
-        ? request.query.purchase_order_id.trim()
+      const encodedData = typeof request.query.data === "string"
+        ? request.query.data.trim().replaceAll(" ", "+")
         : "";
-      if (!pidx || pidx.length > 160 || !purchaseOrderId || purchaseOrderId.length > 100) {
+      if (!encodedData || encodedData.length > 10000) {
         return billingRedirect("invalid");
       }
 
-      const gateway = getGatewayConfig();
-      if (!gateway.secret) return billingRedirect("pending");
+      let callbackData;
+      try {
+        callbackData = JSON.parse(Buffer.from(encodedData, "base64").toString("utf8"));
+      } catch {
+        return billingRedirect("invalid");
+      }
+
+      const gateway = getEsewaConfig();
+      if (!gateway.secret || !gateway.productCode) return billingRedirect("pending");
+      if (!isValidEsewaResponseSignature(callbackData, gateway.secret)) {
+        console.warn("ESEWA CALLBACK SIGNATURE INVALID");
+        return billingRedirect("invalid");
+      }
+
+      const transactionUuid = typeof callbackData.transaction_uuid === "string"
+        ? callbackData.transaction_uuid.trim()
+        : "";
+      if (
+        !transactionUuid ||
+        transactionUuid.length > 100 ||
+        callbackData.product_code !== gateway.productCode ||
+        callbackData.status !== "COMPLETE"
+      ) {
+        return billingRedirect("invalid");
+      }
+
       const pool = getDatabasePool();
       await ensureBillingTables(pool);
-
-      // The callback parameters are untrusted. Match both the order and its stored pidx.
       const paymentResult = await pool.query(
-        `SELECT id, user_id, plan_id, amount, status, provider_ref
+        `SELECT id, user_id, plan_id, amount, status, transaction_uuid
          FROM app_payments WHERE transaction_uuid = $1`,
-        [purchaseOrderId],
+        [transactionUuid],
       );
       const payment = paymentResult.rows[0];
-      if (!payment || !safeEqualText(String(payment.provider_ref || ""), pidx)) {
-        return billingRedirect("invalid");
-      }
+      if (!payment) return billingRedirect("invalid");
       if (payment.status === "complete") return billingRedirect("success");
       if (payment.status !== "pending") return billingRedirect("failed");
 
-      const lookupResponse = await fetch(`${gateway.apiBase}/epayment/lookup/`, {
-        method: "POST",
-        headers: {
-          Authorization: `Key ${gateway.secret}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ pidx }),
+      const expectedAmountMinor = Math.round(amountNumber(payment.amount) * 100);
+      const callbackAmountMinor = Math.round(amountNumber(callbackData.total_amount) * 100);
+      if (!Number.isSafeInteger(expectedAmountMinor) || callbackAmountMinor !== expectedAmountMinor) {
+        return billingRedirect("invalid");
+      }
+
+      // Always cross-check the browser callback with eSewa's server-to-server status API.
+      const statusUrl = new URL(gateway.statusUrl);
+      statusUrl.searchParams.set("product_code", gateway.productCode);
+      statusUrl.searchParams.set("total_amount", Number(payment.amount).toFixed(2));
+      statusUrl.searchParams.set("transaction_uuid", transactionUuid);
+
+      const statusResponse = await fetch(statusUrl, {
+        method: "GET",
+        headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(15000),
       });
-      const verified = await lookupResponse.json().catch(() => ({}));
-      if (!lookupResponse.ok) {
-        console.error("KHALTI LOOKUP REJECTED:", verified);
+      const verified = await statusResponse.json().catch(() => ({}));
+      if (!statusResponse.ok) {
+        console.error("ESEWA STATUS CHECK REJECTED:", verified);
         return billingRedirect("pending");
       }
 
-      const expectedAmountPaisa = Math.round(amountNumber(payment.amount) * 100);
+      const verifiedAmountMinor = Math.round(amountNumber(verified.total_amount) * 100);
       if (
-        verified.pidx !== pidx ||
-        verified.status !== "Completed" ||
-        Number(verified.total_amount) !== expectedAmountPaisa ||
-        verified.refunded === true
+        verified.product_code !== gateway.productCode ||
+        verified.transaction_uuid !== transactionUuid ||
+        verified.status !== "COMPLETE" ||
+        verifiedAmountMinor !== expectedAmountMinor
       ) {
-        if (["Expired", "User canceled", "Refunded"].includes(verified.status)) {
+        if (["NOT_FOUND", "CANCELED", "FULL_REFUND", "PARTIAL_REFUND"].includes(verified.status)) {
           await pool.query(
             `UPDATE app_payments SET status = 'failed' WHERE id = $1 AND status = 'pending'`,
             [payment.id],
@@ -353,19 +432,33 @@ export function installBillingAddon(app, dependencies) {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
-        const lockedPayment = await client.query(
-          `SELECT status, provider_ref, amount FROM app_payments WHERE id = $1 FOR UPDATE`,
+        const lockedPaymentResult = await client.query(
+          `SELECT status, transaction_uuid, plan_id, user_id, amount
+           FROM app_payments WHERE id = $1 FOR UPDATE`,
           [payment.id],
         );
-        const locked = lockedPayment.rows[0];
-        if (!locked || locked.status !== "pending" || !safeEqualText(String(locked.provider_ref || ""), pidx) || Math.round(amountNumber(locked.amount) * 100) !== expectedAmountPaisa) {
+        const locked = lockedPaymentResult.rows[0];
+        if (!locked) {
           await client.query("ROLLBACK");
-          return billingRedirect(locked?.status === "complete" ? "success" : "invalid");
+          return billingRedirect("invalid");
+        }
+        if (locked.status === "complete") {
+          await client.query("COMMIT");
+          return billingRedirect("success");
+        }
+        if (
+          locked.status !== "pending" ||
+          locked.transaction_uuid !== transactionUuid ||
+          Math.round(amountNumber(locked.amount) * 100) !== expectedAmountMinor
+        ) {
+          await client.query("ROLLBACK");
+          return billingRedirect("invalid");
         }
 
         await client.query(
-          `UPDATE app_payments SET status = 'complete', provider_ref = $1, paid_at = NOW() WHERE id = $2`,
-          [verified.transaction_id || pidx, payment.id],
+          `UPDATE app_payments SET status = 'complete', provider_ref = $1, paid_at = NOW()
+           WHERE id = $2 AND status = 'pending'`,
+          [String(verified.ref_id || callbackData.transaction_code || transactionUuid), payment.id],
         );
         await client.query(
           `INSERT INTO app_subscriptions (user_id, plan_id, status, started_at, expires_at, updated_at)
@@ -376,7 +469,7 @@ export function installBillingAddon(app, dependencies) {
              started_at = NOW(),
              expires_at = GREATEST(COALESCE(app_subscriptions.expires_at, NOW()), NOW()) + INTERVAL '30 days',
              updated_at = NOW()`,
-          [payment.user_id, payment.plan_id],
+          [locked.user_id, locked.plan_id],
         );
         await client.query("COMMIT");
       } catch (error) {
@@ -385,11 +478,34 @@ export function installBillingAddon(app, dependencies) {
       } finally {
         client.release();
       }
+
       return billingRedirect("success");
     } catch (error) {
-      console.error("KHALTI CALLBACK FAILED:", error);
+      console.error("ESEWA CALLBACK FAILED:", error);
       return billingRedirect("pending");
     }
+  });
+
+  app.get("/api/billing/esewa/failure", async (request, response) => {
+    try {
+      const transactionUuid = typeof request.query.transaction_uuid === "string"
+        ? request.query.transaction_uuid.trim()
+        : "";
+      if (transactionUuid && transactionUuid.length <= 100) {
+        const pool = getDatabasePool();
+        if (pool) {
+          await ensureBillingTables(pool);
+          await pool.query(
+            `UPDATE app_payments SET status = 'failed'
+             WHERE transaction_uuid = $1 AND status = 'pending'`,
+            [transactionUuid],
+          );
+        }
+      }
+    } catch (error) {
+      console.error("ESEWA FAILURE CALLBACK FAILED:", error);
+    }
+    return response.redirect("/?billing=cancelled");
   });
 
   return { getChatProfile, consumeChatMessage, ensureBillingTables };
