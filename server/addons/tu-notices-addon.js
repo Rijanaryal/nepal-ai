@@ -175,7 +175,7 @@ async function scrapeSource(source) {
     // arbitrary external domains or every link on the campus website.
     if (/\.pdf(?:$|[?#])/i.test(url)) {
       Object.assign(notice, await readNoticeDocument(url, source));
-    } else if (notices.length < 8) {
+    } else if (notices.length < 2) {
       Object.assign(notice, await readNoticeDocument(url, source));
     }
     notices.push(notice);
@@ -189,18 +189,36 @@ export async function getLatestTuNotices({ force = false } = {}) {
 
   inFlight = Promise.allSettled(NOTICE_SOURCES.map(scrapeSource))
     .then((results) => {
-      const successful = results.flatMap((result) =>
-        result.status === "fulfilled" ? result.value : [],
-      );
+      const successfulSources = results.filter((result) => result.status === "fulfilled");
+      const successful = successfulSources.flatMap((result) => result.value);
+
+      // A temporary campus outage or an empty scrape must not erase the last
+      // known-good notice list. Refresh the cache briefly before trying again.
+      if (successful.length === 0) {
+        const failures = results.filter((result) => result.status === "rejected");
+        if (failures.length) {
+          console.warn(`TU NOTICE: ${failures.length} campus source(s) failed; preserving cached notices.`);
+        }
+        cacheExpiresAt = Date.now() + 60 * 1000;
+        return cachedNotices;
+      }
+
       const unique = new Map();
       for (const notice of successful) unique.set(notice.url, notice);
       cachedNotices = [...unique.values()].slice(0, 30);
       cacheExpiresAt = Date.now() + CACHE_MS;
+      console.info(`TU NOTICE: Retrieved ${cachedNotices.length} notices.`);
+      return cachedNotices;
+    })
+    .catch((error) => {
+      console.error("TU NOTICE SCRAPER FAILED:", error);
+      cacheExpiresAt = Date.now() + 60 * 1000;
       return cachedNotices;
     })
     .finally(() => {
       inFlight = null;
     });
+
   return inFlight;
 }
 

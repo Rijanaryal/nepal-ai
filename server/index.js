@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import pg from "pg";
 import { installBillingAddon } from "./addons/billing-addon.js";
 import { installTuNoticeRoutes, getLatestTuNotices, buildTuNoticeSystemContext } from "./addons/tu-notices-addon.js";
+import { installRonbNewsRoutes, getLatestRonbNews, buildRonbNewsSystemContext } from "./addons/ronb-news-addon.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
@@ -741,6 +742,7 @@ app.delete("/api/chat/history/:id", async (request, response) => {
 // Additive billing and official TU notice routes. Reuses the existing PostgreSQL pool.
 const billingAddon = installBillingAddon(app, { getDatabasePool, ensureAuthTables, readSessionCookie, hashSessionToken });
 installTuNoticeRoutes(app);
+installRonbNewsRoutes(app);
 
 // Groq API health check
 app.get("/api/health", (_request, response) => {
@@ -913,12 +915,48 @@ app.post(
       kundaliProfile !== undefined &&
       kundaliProfile !== null;
     const latestQuestion = messages[messages.length - 1].content.trim();
-    const isTuNoticeQuestion = /\b(?:tu|tribhuvan|amrit campus|patan multiple campus|pmc|notice|notices|exam routine|admission|result)\b|सूचना|परीक्षा|भर्ना|नतिजा/i.test(latestQuestion);
+
+    // Detect TU entity mentions separately from generic academic words. This
+    // avoids treating every ordinary "notice", "admission", or "result" query
+    // as a TU scraper request. Short follow-ups retain recent TU context.
+    const tuEntityPattern =
+      /\b(?:tribhuvan university|tribhuvan|t\.?u\.?|amrit campus|patan multiple campus|pmc)\b|त्रिभुवन विश्वविद्यालय|त्रिवि/i;
+    const tuTopicPattern =
+      /\b(?:notice|notices|exam|routine|result|admission|entrance|cutoff|cut.?off|deadline|scholarship|form|merit list|exam date)\b|सूचना|परीक्षा|नतिजा|भर्ना|प्रवेश/i;
+    const previousTuContext = messages
+      .slice(-8, -1)
+      .some((message) => tuEntityPattern.test(message.content));
+    const isTuNoticeQuestion =
+      tuEntityPattern.test(latestQuestion) ||
+      (previousTuContext && tuTopicPattern.test(latestQuestion));
+
+    // RONB always means Routine of Nepal Banda in this Nepal-focused app.
+    // Route explicit RONB mentions directly to the official RONB Post source,
+    // even when the user does not include the words "Nepal" or "news".
+    const ronbEntityPattern =
+      /\b(?:ronb|routine\s+of\s+nepal\s+banda|routine\s+of\s+nepal)\b|रुटिन अफ नेपाल बन्द|रुटिन अफ नेपाल बन्दा/i;
+    const financeContextPattern =
+      /\b(?:etf|stock|ticker|share price|expense ratio|dividend yield|market cap|nasdaq|nyse|investment fund)\b/i;
+    const isRonbRequest = ronbEntityPattern.test(latestQuestion) && !financeContextPattern.test(latestQuestion);
+
+    // In NEPAL AI, an unqualified "latest news" request defaults to Nepal.
+    // Explicit foreign/world news requests continue through the normal search.
+    const newsQuestionPattern =
+      /\b(?:news|headlines|breaking news|latest updates)\b|समाचार|ताजा खबर/i;
+    const explicitNepalPattern = /\b(?:nepal|nepali|in nepal)\b|नेपाल|नेपाली/i;
+    const nonNepalNewsPattern =
+      /\b(?:world|global|international|india|indian|china|chinese|usa|united states|uk|britain|pakistan|bangladesh)\b/i;
+    const isNepalNewsQuestion =
+      isRonbRequest || (newsQuestionPattern.test(latestQuestion) &&
+      (explicitNepalPattern.test(latestQuestion) || !nonNepalNewsPattern.test(latestQuestion)));
+
     const answerMode = classifyAnswerMode(latestQuestion);
     const automaticSearch =
       !search && !translation && !kundaliTask && !isTuNoticeQuestion &&
-      isLiveDataQuestion(latestQuestion);
-    const shouldSearch = !isTuNoticeQuestion && (Boolean(search) || automaticSearch);
+      !isNepalNewsQuestion && isLiveDataQuestion(latestQuestion);
+    const shouldSearch =
+      !isTuNoticeQuestion && !isNepalNewsQuestion &&
+      (Boolean(search) || automaticSearch);
 
     if (
       validatedImages.length > 0 &&
@@ -980,8 +1018,44 @@ app.post(
     if (!billingUsage.ok) {
       return response.status(429).json({ code: "DAILY_LIMIT_REACHED", error: `You have used your ${billingUsage.plan.dailyMessages} daily messages. Upgrade your plan for a higher limit.`, plan: billingUsage.plan.id, limit: billingUsage.limit, remaining: 0 });
     }
-    const tuNotices = isTuNoticeQuestion ? await getLatestTuNotices() : [];
-    const tuNoticeContext = buildTuNoticeSystemContext(tuNotices);
+    let tuNoticeContext = "";
+    let ronbNews = [];
+    let ronbNewsContext = "";
+
+    // Fetch publisher/campus context with a hard chat-side deadline. A slow
+    // external site must never keep the chat request waiting indefinitely.
+    if (isTuNoticeQuestion) {
+      try {
+        const tuResult = await Promise.race([
+          getLatestTuNotices(),
+          new Promise((resolve) => setTimeout(() => resolve(null), 7000)),
+        ]);
+        tuNoticeContext = tuResult
+          ? buildTuNoticeSystemContext(tuResult)
+          : "TU LIVE DATA: Official campus pages are taking too long to respond. Do not invent current notices. Continue answering general TU questions using known information and explain that live notices could not be verified.";
+      } catch (error) {
+        console.error("TU CHAT CONTEXT FAILED:", error);
+        tuNoticeContext = "TU LIVE DATA: Notice retrieval failed. Do not invent current notices. Continue answering the user's general question normally.";
+      }
+    }
+
+    if (isNepalNewsQuestion) {
+      try {
+        const newsResult = await Promise.race([
+          getLatestRonbNews(),
+          new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
+        ]);
+        if (Array.isArray(newsResult)) {
+          ronbNews = newsResult;
+          ronbNewsContext = buildRonbNewsSystemContext(newsResult);
+        } else {
+          ronbNewsContext = "RONB POST LIVE NEWS: The official site is taking too long to respond. Do not invent latest headlines. Tell the user live news could not be verified and link https://www.ronbpost.com/. Continue with general help if appropriate.";
+        }
+      } catch (error) {
+        console.error("RONB NEWS CHAT CONTEXT FAILED:", error);
+        ronbNewsContext = "RONB POST LIVE NEWS: News retrieval failed. Do not invent current headlines. Tell the user live RONB Post news could not be verified and link https://www.ronbpost.com/.";
+      }
+    }
 
     const selectedModel =
       validatedImages.length > 0 ? visionModel : groqModel;
@@ -1183,6 +1257,10 @@ You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
 
         `SUBSCRIPTION RESPONSE STYLE (${billingProfile.plan.name}): ${billingProfile.plan.style}`,
         ...(tuNoticeContext ? [tuNoticeContext] : []),
+        ...(ronbNewsContext ? [ronbNewsContext] : []),
+        isNepalNewsQuestion
+          ? "RONB SOURCE LOCK: When the user's request mentions RONB or Routine of Nepal Banda, RONB means the Nepal news publisher Routine of Nepal Banda / RONB Post at https://www.ronbpost.com/. It does NOT mean the Baron First Principles ETF, a stock ticker, or any financial product unless the user explicitly asks about finance. For RONB requests, answer only from the supplied RONB Post live evidence. Present concise headlines, evidence-based summaries, dates only when supplied, and original article URLs. If no live evidence was retrieved, clearly say RONB Post could not be checked; never substitute stock-market data or invent headlines."
+          : "",
         "Match the language of the latest typed user message: English input gets English, Nepali in Devanagari gets Nepali in Devanagari, Romanized Nepali gets Romanized Nepali, and mixed input gets a similar mix. If the user sends only an image with no typed question, use English.",
 
         "Do not invent facts, dates, names, statistics, or citations. If uncertain, say so.",
@@ -1396,9 +1474,10 @@ You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
 
       const responseMetadata = extractResponseMetadata(rawAnswer);
       const answer = responseMetadata.answer;
-      const sources = searchResults.map(
-        ({ title, url }) => ({ title, url })
-      );
+      const sources = [
+        ...ronbNews.map(({ title, url }) => ({ title, url, publisher: "RONB Post" })),
+        ...searchResults.map(({ title, url }) => ({ title, url })),
+      ];
 
       console.log("Groq response received successfully.");
 
