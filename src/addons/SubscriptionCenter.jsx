@@ -127,7 +127,7 @@ export default function SubscriptionCenter({
     try {
       let response;
       try {
-        response = await fetch("/api/billing/esewa/initiate", {
+        response = await fetch("/api/billing/khalti/initiate", {
           method: "POST",
           credentials: "include",
           headers: {
@@ -139,13 +139,9 @@ export default function SubscriptionCenter({
         });
       } catch (networkError) {
         if (networkError?.name === "AbortError") {
-          throw new Error(
-            "The payment server did not respond within 20 seconds. Check that both NEPAL AI servers are running and that vite.config.js proxies /api to http://127.0.0.1:3001."
-          );
+          throw new Error("The payment server did not respond within 20 seconds. Check that the NEPAL AI backend is running.");
         }
-        throw new Error(
-          "Cannot reach the NEPAL AI payment server. Start it with npm run dev and check the Vite /api proxy."
-        );
+        throw new Error("Cannot reach the NEPAL AI payment server. Check the backend and Vite /api proxy.");
       }
 
       const responseText = await response.text();
@@ -153,58 +149,33 @@ export default function SubscriptionCenter({
       try {
         result = responseText ? JSON.parse(responseText) : {};
       } catch {
-        throw new Error(
-          `The payment API returned a non-JSON response (HTTP ${response.status}). Check the Vite /api proxy and confirm that server/addons/billing-addon.js was replaced with the eSewa version.`
-        );
+        throw new Error(`The payment API returned a non-JSON response (HTTP ${response.status}). Restart the backend after replacing billing-addon.js.`);
       }
 
       if (!response.ok) {
         if (response.status === 404) {
-          throw new Error(
-            "eSewa payment route not found (404). Replace server/addons/billing-addon.js with the eSewa version and restart the backend."
-          );
+          throw new Error("Khalti payment route not found. Replace server/addons/billing-addon.js and restart the backend.");
         }
         if (response.status === 401) {
           throw new Error("Please sign in to NEPAL AI before purchasing a plan.");
         }
-        throw new Error(result.error || `Could not start eSewa payment (HTTP ${response.status}).`);
+        throw new Error(result.error || `Could not start Khalti payment (HTTP ${response.status}).`);
       }
 
       const paymentUrl = new URL(result.paymentUrl);
-      const allowedEsewaHosts = new Set([
-        "rc-epay.esewa.com.np",
-        "epay.esewa.com.np",
-      ]);
-
+      const allowedHosts = new Set(["test-pay.khalti.com", "pay.khalti.com"]);
       if (
         paymentUrl.protocol !== "https:" ||
-        !allowedEsewaHosts.has(paymentUrl.hostname) ||
-        paymentUrl.pathname !== "/api/epay/main/v2/form" ||
-        !result.formFields || typeof result.formFields !== "object"
+        !allowedHosts.has(paymentUrl.hostname) ||
+        !result.pidx
       ) {
-        throw new Error("The server response did not contain a valid eSewa checkout form. Check the eSewa backend configuration.");
+        throw new Error("The server did not return a valid Khalti checkout URL.");
       }
 
-      // eSewa ePay v2 expects a POST form, not a normal redirect or JSON request.
-      const form = document.createElement("form");
-      form.method = "POST";
-      form.action = paymentUrl.href;
-      form.style.display = "none";
-
-      for (const [name, value] of Object.entries(result.formFields)) {
-        if (typeof value !== "string" && typeof value !== "number") continue;
-        const input = document.createElement("input");
-        input.type = "hidden";
-        input.name = name;
-        input.value = String(value);
-        form.appendChild(input);
-      }
-
-      document.body.appendChild(form);
-      form.submit();
+      window.location.assign(paymentUrl.href);
     } catch (err) {
-      console.error("ESEWA CHECKOUT START FAILED:", err);
-      setError(err?.message || "Could not start eSewa payment. Please try again.");
+      console.error("KHALTI CHECKOUT START FAILED:", err);
+      setError(err?.message || "Could not start Khalti payment. Please try again.");
       setBusyPlan("");
     } finally {
       window.clearTimeout(timeoutId);
@@ -408,8 +379,8 @@ export default function SubscriptionCenter({
                           ? "सक्रिय"
                           : "Active"
                         : isNepali
-                          ? "eSewa बाट अपग्रेड"
-                          : "Continue with eSewa"}
+                          ? "Khalti बाट अपग्रेड"
+                          : "Continue with Khalti"}
                   </button>
                 )}
               </article>
@@ -418,54 +389,14 @@ export default function SubscriptionCenter({
         </div>
 
         <footer className="nai-billing-footer">
-          <div className="nai-esewa-brand" aria-label="eSewa secure payment gateway">
-            <svg
-              className="nai-esewa-logo"
-              viewBox="0 0 148 42"
-              role="img"
-              aria-label="eSewa"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <title>eSewa</title>
-              <rect x="0.5" y="0.5" width="147" height="41" rx="7" fill="#ffffff" />
-              <circle cx="21" cy="21" r="15.5" fill="#3cc850" />
-              <text
-                x="12.3"
-                y="29.2"
-                fill="#ffffff"
-                fontFamily="Arial, Helvetica, sans-serif"
-                fontSize="25"
-                fontStyle="italic"
-                fontWeight="700"
-              >
-                e
-              </text>
-              <text
-                x="43"
-                y="29.5"
-                fill="#111111"
-                fontFamily="Georgia, 'Times New Roman', serif"
-                fontSize="25"
-                fontWeight="600"
-              >
-                Sewa
-              </text>
-              <text
-                x="112"
-                y="13"
-                fill="#111111"
-                fontFamily="Arial, Helvetica, sans-serif"
-                fontSize="6"
-              >
-                TM
-              </text>
-            </svg>
-            <span className="nai-esewa-secure">SECURE PAYMENT</span>
+          <div className="nai-khalti-brand" aria-label="Khalti secure payment gateway">
+            <span className="nai-khalti-wordmark" aria-label="Khalti">Khalti</span>
+            <span className="nai-khalti-secure">SECURE PAYMENT</span>
           </div>
           <span>
             {isNepali
-              ? "eSewa बाट भुक्तानी प्रमाणित भएपछि मात्र योजना सक्रिय हुन्छ।"
-              : "Your plan activates only after eSewa payment is verified by our server. Monthly renewal is manual."}
+              ? "Khalti बाट भुक्तानी प्रमाणित भएपछि मात्र योजना सक्रिय हुन्छ।"
+              : "Your plan activates only after Khalti verifies the payment. Monthly renewal is manual."}
           </span>
         </footer>
       </section>
