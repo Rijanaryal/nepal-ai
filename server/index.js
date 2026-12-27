@@ -753,6 +753,12 @@ app.get("/api/health", (_request, response) => {
     visionModel,
     visionSupported: supportedVisionModels.has(visionModel),
     searchConfigured: Boolean(process.env.TAVILY_API_KEY),
+    billing: {
+      provider: "khalti",
+      environment: (process.env.KHALTI_ENV || (process.env.NODE_ENV === "production" ? "production" : "sandbox")).trim().toLowerCase(),
+      secretConfigured: Boolean(process.env.KHALTI_SECRET_KEY?.trim()),
+      appUrlConfigured: Boolean(process.env.APP_URL?.trim()),
+    },
   });
 });
 

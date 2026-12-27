@@ -7,7 +7,7 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="light" />
-    <meta name="theme-color" content="#f4efe4" />
+    <meta name="theme-color" content="#e1ebf3" />
     <meta
       name="description"
       content="NEPAL AI, an assistant from Nepal for clear explanations, math, code, images, and live news. Ask in English or नेपाली."
@@ -15,20 +15,16 @@
     <meta name="author" content="Rijon Aryal" />
     <meta property="og:title" content="NEPAL AI — Intelligence from the Himalayas" />
     <meta property="og:type" content="website" />
-    <link rel="icon" type="image/webp" href="/nepal-ai-logo.webp" />
+    <link rel="icon" type="image/svg+xml" href="/summit.svg" />
     <link rel="apple-touch-icon" href="/nepal-ai-logo.webp" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
+    <link rel="preload" as="image" media="(aspect-ratio > 3/4)" href="/himalaya.webp" fetchpriority="high" />
+    <link rel="preload" as="image" media="(max-aspect-ratio: 3/4)" href="/himalaya-mobile.webp" fetchpriority="high" />
     <title>NEPAL AI — Intelligence from the Himalayas</title>
     <style>
       html,
       body {
         margin: 0;
-        background: #f4efe4;
+        background: #e1ebf3;
       }
       .boot {
         height: 100vh;
@@ -51,7 +47,7 @@
   </head>
   <body>
     <div id="root">
-      <div class="boot"><img src="/nepal-ai-logo.webp" alt="" /></div>
+      <div class="boot"><img src="/summit.svg" alt="" /></div>
     </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

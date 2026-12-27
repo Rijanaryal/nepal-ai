@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { BlockMath, InlineMath } from "react-katex";
-import "katex/dist/katex.min.css";
-import nepalAiLogo from "../nepal-ai-logo.webp";
-import DocumentStudio from "./DocumentStudio.jsx";
+import { lazy, memo, Suspense, useCallback, useMemo, useEffect, useId, useRef, useState } from "react";
 import SubscriptionCenter from "./addons/SubscriptionCenter.jsx";
 import VoicePicker, { speakWithPreferredVoice } from "./addons/VoicePicker.jsx";
 import TuNoticeCenter from "./addons/TuNoticeCenter.jsx";
 import TuNoticeWatcher from "./addons/TuNoticeWatcher.jsx";
+
+const DocumentStudio = lazy(() => import("./DocumentStudio.jsx"));
+const MathFormula = lazy(() => import("./MathFormula.jsx"));
 
 const STORAGE_KEY = "nepal-ai:conversations:v1";
 const KUNDALI_STORAGE_KEY = "nepal-ai:kundali-profile:v1";
@@ -33,31 +32,6 @@ const IMAGE_ONLY_PROMPT = "Please analyze the attached image(s).";
 const DAY = 24 * 60 * 60 * 1000;
 const GROUP_ORDER = ["Today", "Yesterday", "Previous 7 days", "Earlier"];
 
-const PROMPTS = [
-  {
-    kind: "Explain",
-    title: "How does photosynthesis work?",
-    prompt:
-      "Explain how photosynthesis works in simple steps, and include the overall chemical equation.",
-  },
-  {
-    kind: "Live news",
-    title: "What is happening in Nepal today?",
-    prompt: "What are the top news headlines in Nepal today?",
-  },
-  {
-    kind: "Mathematics",
-    title: "Solve a quadratic step by step",
-    prompt: "Solve x² − 5x + 6 = 0 step by step and verify the roots.",
-  },
-  {
-    kind: "Code",
-    title: "Write a prime checker in Python",
-    prompt:
-      "Write a Python function that checks whether a number is prime, with a short explanation.",
-  },
-];
-
 const HEALTH = {
   checking: { label: "Connecting", tone: "idle" },
   online: { label: "Online", tone: "ok" },
@@ -68,10 +42,10 @@ const HEALTH = {
 const UI_TEXT = {
   en: {
     tagline: "Intelligence from the Himalayas",
-    newChat: "New conversation",
-    search: "Search conversations",
+    newChat: "New chat",
+    search: "Search chats",
     noMatches: "No conversations match your search.",
-    emptyHistory: "Your conversations will appear here.",
+    emptyHistory: "No recent chats",
     history: "Conversations",
     today: "New conversation",
     connecting: "Connecting",
@@ -80,30 +54,8 @@ const UI_TEXT = {
     offline: "Server offline",
     localeLabel: "Switch language to Nepali",
     options: "More options",
-    welcomeEyebrow: "Intelligence from the Himalayas",
-    welcomeTitle: <>Namaste, what will you <em>discover</em> today?</>,
-    welcomeLede:
-      "A thoughtful place to explore, learn, and get things done — in English or नेपाली.",
-    promptHeading: "A good place to start",
-    startExploring: "01 / START EXPLORING",
-    railOverline: "A NOTE FROM THE HIMALAYAS",
-    madeForRealLife: "MADE FOR REAL LIFE",
-    ideas: "A FEW IDEAS",
-    signoff: "Made in Nepal, for everyone.",
-    explore: "Explore",
-    study: "Study & learn",
-    mathematics: "Mathematics",
-    code: "Code",
-    railHeading: "Rooted in Nepal",
-    railText:
-      "Useful answers for everyday questions, learning, and life across Nepal.",
-    language: "English & नेपाली",
-    languageText: "Ask in the language that feels natural.",
-    sources: "Live sources",
     sourcesText: "Find current information with web search.",
-    images: "Image understanding",
-    imagesText: "Share a picture and ask what you want to know.",
-    composer: "Ask anything — English or नेपाली",
+    composer: "Ask anything in English or नेपाली…",
     webSearch: "Web search",
     studyMode: "Study",
     voice: "Voice",
@@ -155,28 +107,7 @@ const UI_TEXT = {
     offline: "सर्भर अफलाइन",
     localeLabel: "भाषा English मा बदल्नुहोस्",
     options: "थप विकल्पहरू",
-    welcomeEyebrow: "हिमालबाट बुद्धिमत्ता",
-    welcomeTitle: <>नमस्ते, आज के <em>खोज्नुहुन्छ</em>?</>,
-    welcomeLede:
-      "अन्वेषण, अध्ययन र दैनिक कामका लागि — नेपाली वा English मा सोध्नुहोस्।",
-    promptHeading: "यहाँबाट सुरु गर्नुहोस्",
-    startExploring: "०१ / अन्वेषण सुरु गर्नुहोस्",
-    railOverline: "हिमालबाट एउटा सन्देश",
-    madeForRealLife: "दैनिक जीवनका लागि",
-    ideas: "केही विचारहरू",
-    signoff: "नेपालमा बनेको, सबैका लागि।",
-    explore: "अन्वेषण",
-    study: "अध्ययन",
-    mathematics: "गणित",
-    code: "कोड",
-    railHeading: "नेपालसँग जोडिएको",
-    railText: "नेपालको जीवन, सिकाइ र दैनिक जिज्ञासाका लागि उपयोगी जवाफ।",
-    language: "नेपाली र English",
-    languageText: "आफूलाई सहज लाग्ने भाषामा सोध्नुहोस्।",
-    sources: "ताजा स्रोतहरू",
     sourcesText: "वेब खोजमार्फत हालको जानकारी पाउनुहोस्।",
-    images: "तस्बिर बुझ्ने",
-    imagesText: "तस्बिर पठाएर आफूलाई चाहिएको कुरा सोध्नुहोस्।",
     composer: "जे सोध्न चाहनुहुन्छ — नेपाली वा English",
     webSearch: "वेब खोज",
     studyMode: "अध्ययन",
@@ -217,15 +148,27 @@ const UI_TEXT = {
   },
 };
 
-const FLAGS = [
-  { x: 60, y: 20, fill: "#2b5ea7" },
-  { x: 180, y: 27, fill: "#fffdf8" },
-  { x: 300, y: 30, fill: "#b3202f" },
-  { x: 420, y: 27, fill: "#2b7557" },
-  { x: 540, y: 20, fill: "#d9a13b" },
-];
-
 const ICONS = {
+  panel: <><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></>,
+  up: <path d="M12 20V4m-7 7 7-7 7 7" strokeWidth="2.2"/>,
+  down: <path d="m6 9 6 6 6-6"/>,
+  sliders: <><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.3"/><circle cx="15" cy="17" r="2.3"/></>,
+  moon: <path d="M20.9 13.4A9 9 0 0 1 10.6 3a9.2 9.2 0 1 0 10.3 10.4Z"/>,
+  sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></>,
+  file: <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6m-8 4v6m-3-3h6"/>,
+  library: <path d="M3 4v16m5-16v16m5-16v16m3-15 5 14"/>,
+  grid: <>{[3,13.5].flatMap(x=>[3,13.5].map(y=><rect key={x + "-" + y} x={x} y={y} width="7.5" height="7.5" rx="1.6"/>))}</>,
+  stars: <path d="M10 3c1.2 6.4 2 7.5 8 9-6 1.5-6.8 2.6-8 9-1.2-6.4-2-7.5-8-9 6-1.5 6.8-2.6 8-9ZM19 2v5m-2.5-2.5h5M19 17v4m-2-2h4"/>,
+  bell: <path d="M5 10a7 7 0 1 1 14 0c0 4 2 5 2 7H3c0-2 2-3 2-7zm5 10q2 3 4 0"/>,
+  mountain: <path d="M1.5 20 11 3l6 11 2-4 4 10zM7.5 10l3 2 2-3 2 2"/>,
+  cap: <path d="M1.5 9 12 4l10.5 5L12 14zM5 11v6q7 5 14 0v-6m3-2v7"/>,
+  translate: <path d="M3 5h12M9 2v3m3 0Q10 14 3 17m2-9q1.5 4 6 7m1 6 5-12 5 12m-8-4h6"/>,
+  pen: <path d="m4 15 12-12a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1zM14 5l5 5M4 15l5 5"/>,
+  code: <path d="M7 7 2 12l5 5m10-10 5 5-5 5M14 4l-4 16"/>,
+  pin: <><path d="M20 10c0 5-8 12-8 12s-8-7-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/></>,
+  chat: <path d="M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4Z"/>,
+  gear: <><path d="m10 2-.6 2.3L7 5.6 4.7 5 2 9l1.9 1.7v2.6L2 15l2.7 4 2.3-.6 2.4 1.3L10 22h4l.6-2.3 2.4-1.3 2.3.6 2.7-4-1.9-1.7v-2.6L22 9l-2.7-4-2.3.6-2.4-1.3L14 2z"/><circle cx="12" cy="12" r="3.5"/></>,
+  clip: <path d="m20 11-9 9a5.7 5.7 0 0 1-8-8l9-9a4 4 0 0 1 6 6L9 18a2.1 2.1 0 0 1-3-3l8-8"/>,
   plus: <path d="M12 5v14M5 12h14" />,
   send: (
     <>
@@ -963,76 +906,6 @@ function parseBlocks(text) {
   return blocks;
 }
 
-function readMathGroup(source, start) {
-  if (source[start] !== "{") return null;
-  let depth = 0;
-  for (let i = start; i < source.length; i += 1) {
-    if (source[i] === "{") depth += 1;
-    if (source[i] === "}") depth -= 1;
-    if (depth === 0) return { value: source.slice(start + 1, i), end: i + 1 };
-  }
-  return null;
-}
-
-const MATH_SYMBOLS = {
-  "\\times": "×", "\\cdot": "·", "\\div": "÷", "\\pm": "±",
-  "\\leq": "≤", "\\le": "≤", "\\geq": "≥", "\\ge": "≥",
-  "\\neq": "≠", "\\approx": "≈", "\\rightarrow": "→", "\\to": "→",
-  "\\infty": "∞", "\\pi": "π", "\\theta": "θ", "\\alpha": "α",
-  "\\beta": "β", "\\gamma": "γ", "\\Delta": "Δ", "\\sum": "∑",
-  "\\int": "∫", "\\sqrt": "√", "\\therefore": "∴", "\\in": "∈",
-  "\\notin": "∉", "\\cup": "∪", "\\cap": "∩", "\\perp": "⊥",
-  "\\angle": "∠", "\\degree": "°", "\\partial": "∂", "\\nabla": "∇",
-  "\\mu": "μ", "\\sigma": "σ", "\\lambda": "λ", "\\omega": "ω",
-  "\\Omega": "Ω", "\\phi": "φ", "\\rightarrow": "→", "\\leftarrow": "←",
-};
-
-function renderMathContent(source, key, depth = 0) {
-  if (depth > 8) return source;
-  const nodes = [];
-  let plain = "";
-  let i = 0;
-  const flush = () => { if (plain) { nodes.push(plain); plain = ""; } };
-  while (i < source.length) {
-    const command = source.slice(i).match(/^\\(frac|dfrac|tfrac|sqrt|text|mathrm|mathbf|times|cdot|div|pm|leq|le|geq|ge|neq|approx|rightarrow|to|infty|pi|theta|alpha|beta|gamma|Delta|sum|int|therefore|in|notin|cup|cap|perp|angle|degree|partial|nabla|mu|sigma|lambda|omega|Omega|phi|leftarrow)(?=\s|\{|$)/);
-    if (command) {
-      const name = command[1];
-      let cursor = i + command[0].length;
-      if (["frac", "dfrac", "tfrac"].includes(name)) {
-        const numerator = readMathGroup(source, cursor);
-        const denominator = numerator && readMathGroup(source, numerator.end);
-        if (numerator && denominator) {
-          flush();
-          nodes.push(<span className="math-frac" key={`${key}-f${i}`}><span className="math-num">{renderMathContent(numerator.value, `${key}-n${i}`, depth + 1)}</span><span className="math-den">{renderMathContent(denominator.value, `${key}-d${i}`, depth + 1)}</span></span>);
-          i = denominator.end; continue;
-        }
-      }
-      if (["sqrt", "text", "mathrm", "mathbf"].includes(name)) {
-        const group = readMathGroup(source, cursor);
-        if (group) {
-          flush();
-          const inner = renderMathContent(group.value, `${key}-g${i}`, depth + 1);
-          nodes.push(name === "sqrt" ? <span className="math-root" key={`${key}-r${i}`}><span className="math-root-symbol">√</span><span className="math-root-content">{inner}</span></span> : <span key={`${key}-t${i}`} className={name === "mathbf" ? "math-bold" : "math-text"}>{inner}</span>);
-          i = group.end; continue;
-        }
-      }
-      const symbol = MATH_SYMBOLS[`\\${name}`];
-      if (symbol) { flush(); nodes.push(<span key={`${key}-s${i}`}>{symbol}</span>); i += command[0].length; continue; }
-    }
-    if (source[i] === "^" || source[i] === "_") {
-      const marker = source[i];
-      let value = ""; let end = i + 1;
-      if (source[end] === "{") { const group = readMathGroup(source, end); if (group) { value = group.value; end = group.end; } }
-      else if (end < source.length) { value = source[end]; end += 1; }
-      if (value) { flush(); const Tag = marker === "^" ? "sup" : "sub"; nodes.push(<Tag key={`${key}-${marker}${i}`}>{renderMathContent(value, `${key}-p${i}`, depth + 1)}</Tag>); i = end; continue; }
-    }
-    if (source[i] === "{" || source[i] === "}") { i += 1; continue; }
-    plain += source[i]; i += 1;
-  }
-  flush();
-  return nodes;
-}
-
 function renderInline(text, key) {
   const pattern =
     /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+\$|\\begin\{(?:matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|cases|aligned|array)\}[\s\S]*?\\end\{(?:matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|cases|aligned|array)\}|\\(?:dfrac|tfrac|frac)\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\}|`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[(?:green|red|blue|amber|purple):[^\]]+\]|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\d{1,2}\])/g;
@@ -1064,11 +937,11 @@ function renderInline(text, key) {
               : part;
       return display ? (
         <div key={k} className="math-display">
-          <BlockMath math={expression.trim()} errorColor="#b42332" />
+          <Formula block math={expression.trim()} />
         </div>
       ) : (
         <span key={k} className="math-inline">
-          <InlineMath math={expression.trim()} errorColor="#b42332" />
+          <Formula math={expression.trim()} />
         </span>
       );
     }
@@ -1130,7 +1003,7 @@ function Prose({ text }) {
     if (block.type === "math") {
       return (
         <div key={i} className="math-display">
-          <BlockMath math={block.expression.trim()} errorColor="#b42332" />
+          <Formula block math={block.expression.trim()} />
         </div>
       );
     }
@@ -1203,7 +1076,7 @@ function Prose({ text }) {
   });
 }
 
-function Rich({ text }) {
+const Rich = memo(function Rich({ text }) {
   return splitFences(stripResponseMetadata(text ?? "")).map((segment, i) =>
     segment.type === "code" ? (
       <CodeBlock key={i} lang={segment.lang} code={segment.code} />
@@ -1211,7 +1084,7 @@ function Rich({ text }) {
       <Prose key={i} text={segment.text} />
     )
   );
-}
+});
 
 /* ---------- components ---------- */
 
@@ -1457,77 +1330,86 @@ function StatusPill({ state, language }) {
   );
 }
 
-function PrayerLine() {
+function Formula({ math, block }) {
   return (
-    <svg className="prayer-line" viewBox="0 0 600 72" aria-hidden="true">
-      <path className="prayer-string" d="M0 14 Q300 46 600 14" />
-      {FLAGS.map((flag, index) => (
-        <rect
-          key={index}
-          className="flag"
-          x={flag.x - 16}
-          y={flag.y}
-          width="32"
-          height="36"
-          rx="2"
-          fill={flag.fill}
-          stroke="rgba(21,23,29,.14)"
-          strokeWidth="0.8"
-          style={{ animationDelay: `${index * 0.35}s` }}
-        />
-      ))}
-    </svg>
+    <Suspense fallback={math}>
+      <MathFormula block={block} math={math} errorColor="#b42332" />
+    </Suspense>
   );
 }
 
-function Welcome({ onPick, language }) {
-  const text = UI_TEXT[language];
-  const cards = language === "ne"
-    ? [
-        { title: "नेपाल अन्वेषण", description: "यात्रा, संस्कृति, स्थान", mark: "▲", prompt: "नेपालका लागि लोकप्रिय यात्रा गन्तव्यहरू सुझाव दिनुहोस्।" },
-        { title: "अध्ययन", description: "व्याख्या, सारांश, समस्या समाधान", mark: "▱", prompt: "मलाई एउटा कठिन विषय सरल रूपमा अध्ययन गर्न मद्दत गर्नुहोस्।" },
-        { title: "अनुसन्धान", description: "विश्वसनीय स्रोतमार्फत गहिरो उत्तर", mark: "≋", prompt: "विश्वसनीय स्रोतसँग नेपाल सम्बन्धी अनुसन्धान गर्छु।" },
-        { title: "सिर्जना", description: "लेख्ने, योजना बनाउने, उत्पादन", mark: "◢", prompt: "मेरो परियोजनाका लागि एक व्यावहारिक योजना बनाउनुहोस्।" },
-        { title: "उपकरण", description: "PDF, अनुवाद, विश्लेषण", mark: "▦", prompt: "मेरो PDF वा कागजात अध्ययन गर्न सक्ने तरिका बताउनुहोस्।" },
-      ]
-    : [
-        { title: "Explore Nepal", description: "Travel, culture and places", mark: "▲", prompt: "Suggest popular places to visit in Nepal." },
-        { title: "Study & Learn", description: "Explain, summarize and solve", mark: "▱", prompt: "Help me study a difficult topic in simple steps." },
-        { title: "Research", description: "Deeper answers with sources", mark: "≋", prompt: "Research a topic about Nepal and summarize it with reliable sources." },
-        { title: "Create", description: "Write, plan and generate", mark: "◢", prompt: "Create a practical plan for my project." },
-        { title: "Tools", description: "PDF, translation and analysis", mark: "▦", prompt: "Help me analyze and understand a PDF or document." },
-      ];
-
-  const suggestions = language === "ne"
-    ? ["त्रेक योजना बनाउनुहोस्", "नेपालको अर्थतन्त्र", "गणित समस्या हल", "कुनै अवधारणा बुझाउनुहोस्"]
-    : ["Plan a trek", "Nepal economy", "Solve a math problem", "Explain a concept"];
-
+function Greeting({ ne }) {
   return (
-    <section className="welcome dashboard-welcome">
-      <div className="nepal-hero">
-        <div className="hero-overline">{text.welcomeEyebrow}</div>
-        <h1>{language === "ne" ? <>नमस्ते! <span>तपाईं आज के खोज्न चाहनुहुन्छ?</span></> : <>Namaste! <span>What will you explore today?</span></>}</h1>
-        <p>{language === "ne" ? "नेपालमा सिर्जना, सिकाइ, यात्रा र दैनिक कामका लागि तपाईंको AI सहायक।" : "Your AI assistant for learning, creating, traveling and getting things done in Nepal."}</p>
-        <div className="hero-suggestions">
-          {suggestions.map((suggestion) => (
-            <button key={suggestion} type="button" onClick={() => onPick(suggestion)}>
-              {suggestion}
-            </button>
+    <div className="greeting">
+      <svg viewBox="0 0 116 48" aria-hidden="true" className="sunrise">
+        <g stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          {Array.from({ length: 17 }, (_, i) => (
+            <path key={i} d={i % 2 ? "M58 15v6" : "M58 6v14"} transform={`rotate(${(i - 8) * 10} 58 42)`}/>
           ))}
-        </div>
-      </div>
+          <path d="M5 42h106M13 36h2m86 0h2"/>
+        </g>
+        <path fill="currentColor" d="M41 42a17 17 0 0 1 34 0Z"/>
+      </svg>
+      <h1>{ne ? "नमस्ते" : "Namaste"}</h1>
+      <p>{ne ? "आज म तपाईंलाई कसरी सहयोग गर्न सक्छु?" : "How can I help you today?"}</p>
+    </div>
+  );
+}
 
-      <div className="dashboard-card-grid">
-        {cards.map((card) => (
-          <button key={card.title} type="button" className="dashboard-card" onClick={() => onPick(card.prompt)}>
-            <span className="dashboard-card-mark">{card.mark}</span>
-            <strong>{card.title}</strong>
-            <small>{card.description}</small>
-            <span className="dashboard-card-arrow">→</span>
-          </button>
-        ))}
+const starters = [
+  ["mountain", "Explore Nepal", "नेपाल घुमौँ", "Plan a three-day trip to Pokhara with local food and short hikes.", "स्थानीय खाना र छोटा पदयात्रासहित पोखराको तीन दिने भ्रमण योजना बनाउनुहोस्।"],
+  ["pen", "Help me write", "लेखन", "Help me write a clear, friendly email about ", "मलाई यस विषयमा इमेल लेख्न सघाउनुहोस् — "],
+  ["translate", "Translate", "अनुवाद", "Translate the following into Nepali: ", "यसलाई अंग्रेजीमा अनुवाद गर्नुहोस्: "],
+  ["code", "Code", "कोड", "Help me write and test a function that ", "मलाई यस्तो फङ्सन बनाउन सघाउनुहोस् जसले "],
+];
+
+function Starters({ ne, onPick }) {
+  return (
+    <div className="starters">
+      {starters.map(([icon, en, np, prompt, nepaliPrompt]) => (
+        <button key={icon} type="button" onClick={() => onPick(ne ? nepaliPrompt : prompt)}>
+          <Icon name={icon} size={17}/>{ne ? np : en}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Dialog({ title, onClose, children }) {
+  const ref = useRef(null);
+  const id = useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog ref={ref} className="preferences" aria-labelledby={id} onCancel={onClose}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <div>
+        <header>
+          <h2 id={id}>{title}</h2>
+          <button className="plain-icon" type="button" aria-label="Close" onClick={onClose}><Icon name="x"/></button>
+        </header>
+        {children}
       </div>
-    </section>
+    </dialog>
+  );
+}
+
+function LocalTime({ ne, onClick }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setTimeout(() => setNow(new Date()), 60000 - Date.now() % 60000);
+    return () => clearTimeout(timer);
+  }, [now]);
+  return (
+    <button className="local-time" type="button" onClick={onClick} title={ne ? "काठमाडौंको मौसम" : "Kathmandu weather"}>
+      <Icon name="pin" size={15}/>{ne ? "काठमाडौं" : "Kathmandu"}
+      <span>·</span>
+      {now.toLocaleTimeString(ne ? "ne-NP" : "en-US", { timeZone: "Asia/Kathmandu", hour: "numeric", minute: "2-digit" })}
+      <Icon name="down" size={14}/>
+    </button>
   );
 }
 
@@ -1572,21 +1454,8 @@ function getWeatherCondition(code, isDay, language) {
   return { label: language === "ne" ? nepali : english, icon };
 }
 
-function HomeRail({ language, onPick, onOpenKundali }) {
+function KathmanduWeather({ language }) {
   const [weather, setWeather] = useState({ status: "loading" });
-  const text = UI_TEXT[language];
-  const highlights = language === "ne"
-    ? [
-        ["अन्नपूर्ण सर्किट ट्रेक", "६३–२३२ km · १२–२१ दिन"],
-        ["एभरेष्ट आधार शिविर", "६४ km · १२–१४ दिन"],
-        ["पोखरा", "झील, प्रकृति र साहसिकता"],
-      ]
-    : [
-        ["Annapurna Circuit Trek", "163–230 km · 12–21 days"],
-        ["Everest Base Camp", "65 km · 12–14 days"],
-        ["Pokhara", "Lakes, nature and adventure"],
-      ];
-
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
@@ -1628,7 +1497,6 @@ function HomeRail({ language, onPick, onOpenKundali }) {
         }
       } catch (error) {
         if (error.name === "AbortError") return;
-        console.error("Could not load Kathmandu weather:", error);
         if (active) setWeather({ status: "unavailable" });
       }
     }
@@ -1647,12 +1515,7 @@ function HomeRail({ language, onPick, onOpenKundali }) {
     : null;
 
   return (
-    <aside className="home-rail" aria-label="About NEPAL AI">
       <section className="nepal-focus-card">
-        <div className="focus-location">
-          <span>⌖ {language === "ne" ? "काठमाडौं" : "Kathmandu"}</span>
-          <small>{language === "ne" ? "आज" : "Today"}⌄</small>
-        </div>
         <div className="focus-weather">
           <span className="weather-sun" aria-hidden="true">{condition?.icon ?? "◌"}</span>
           <strong>
@@ -1683,41 +1546,6 @@ function HomeRail({ language, onPick, onOpenKundali }) {
         </a>
       </section>
 
-      <section className="right-quote">
-        <span>“</span>
-        <p>{language === "ne" ? "हिमालले धैर्य, बल तथा दृष्टिकोण सिकाउँछ।" : "The mountains teach patience, strength, and perspective."}</p>
-      </section>
-
-      <section className="right-panel">
-        <header>
-          <strong>{language === "ne" ? "नेपाल हाइलाइट्स" : "Nepal Highlights"}</strong>
-          <button type="button" onClick={() => onPick(language === "ne" ? "नेपालका लोकप्रिय गन्तव्यहरू देखाउनुहोस्।" : "Show popular destinations in Nepal.")}>
-            {language === "ne" ? "सबै" : "View all"} →
-          </button>
-        </header>
-        {highlights.map(([title, detail]) => (
-          <button
-            type="button"
-            className="highlight-row"
-            key={title}
-            onClick={() => onPick(`Tell me about ${title} in Nepal.`)}
-          >
-            <span className="highlight-thumb">▲</span>
-            <span><strong>{title}</strong><small>{detail}</small></span>
-            <span>›</span>
-          </button>
-        ))}
-      </section>
-
-      <section className="quick-links-panel">
-        <header>{language === "ne" ? "चाँडो लिंकहरू" : "Quick Links"}</header>
-        <div>
-          <button type="button" onClick={() => onPick("Create a trekking route for Nepal.")}>▲ {language === "ne" ? "ट्रेक मार्ग" : "Trekking Routes"}</button>
-          <button type="button" onClick={() => onPick("Explain Nepal government services.")}>▥ {language === "ne" ? "सरकारी सेवा" : "Government"}</button>
-          <button type="button" onClick={() => onOpenKundali()}>◉ {language === "ne" ? "राशिफल" : "Horoscope"}</button>
-        </div>
-      </section>
-    </aside>
   );
 }
 
@@ -2117,7 +1945,7 @@ function Thinking({ label }) {
   return (
     <article className="turn turn-ai is-thinking">
       <header className="turn-head">
-        <img src={nepalAiLogo} alt="" />
+        <img src="/summit.svg" alt="" />
         <span>NEPAL AI</span>
       </header>
       <div className="thinking">
@@ -2199,8 +2027,8 @@ function Message({
     <article className={`turn turn-ai ${message.error ? "is-error" : ""}`}>
       {message.error && (
         <header className="turn-head">
-          <img src={nepalAiLogo} alt="" />
-          <span>NEPAL AI</span>
+          <img src="/summit.svg" alt="" />
+          <span>Nepal AI</span>
           <time>{formatTime(message.at)}</time>
         </header>
       )}
@@ -2212,7 +2040,7 @@ function Message({
             <button
               type="button"
               className="pill-btn"
-              onClick={onRegenerate}
+              onClick={() => onRegenerate()}
               disabled={busy}
             >
               <Icon name="refresh" size={14} />
@@ -2223,20 +2051,17 @@ function Message({
       ) : (
         <section className="answer-card">
           <header className="answer-card-head">
-            <span className="answer-badge"><Icon name="check" size={11} /> Answer</span>
-            <span className="answer-byline">AI Response</span>
+            <span className="answer-author"><img src="/summit.svg" alt="" width="25" height="22"/> Nepal AI</span>
+            <span className="answer-meta-row">
+              <span className="answer-mode">{answerModeLabel}</span>
+              {message.confidence && message.confidence !== "unknown" && (
+                <span className={`confidence confidence-${message.confidence}`}>
+                  AI estimate: {message.confidence}
+                </span>
+              )}
+            </span>
           </header>
           <div className="answer-card-body">
-            {!message.error && (
-              <div className="answer-meta-row">
-                <span className="answer-mode">{answerModeLabel}</span>
-                {message.confidence && message.confidence !== "unknown" && (
-                  <span className={`confidence confidence-${message.confidence}`}>
-                    AI estimate: {message.confidence}
-                  </span>
-                )}
-              </div>
-            )}
             <div className="prose">
               <Rich text={message.content} />
             </div>
@@ -2271,7 +2096,7 @@ function Message({
                   disabled={isSaved}
                 >
                   <Icon name={isSaved ? "check" : "brain"} size={14} />
-                  {isSaved ? "Saved to memory" : "Save to memory"}
+                  {isSaved ? "Saved" : "Save"}
                 </button>
               )}
               {onCreateArtifact && (
@@ -2298,7 +2123,7 @@ function Message({
                 <button
                   type="button"
                   className="ghost-btn"
-                  onClick={onRegenerate}
+                  onClick={() => onRegenerate()}
                   disabled={busy}
                 >
                   <Icon name="refresh" size={14} />
@@ -2933,7 +2758,7 @@ export default function App() {
     typeof window !== "undefined" &&
     window.matchMedia("(max-width: 900px)").matches,
   );
-  const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
+  const [weatherOpen, setWeatherOpen] = useState(false);
   const [kundaliOpen, setKundaliOpen] = useState(false);
   const [horoscopeOpen, setHoroscopeOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -2950,7 +2775,7 @@ export default function App() {
   const [authDialogMode, setAuthDialogMode] = useState("login");
   const [subscriptionOpen, setSubscriptionOpen] = useState(false);
   const [subscriptionNudge, setSubscriptionNudge] = useState(false);
-  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [noticesOpen, setNoticesOpen] = useState(false);
   const handleTuNewNotices = useCallback((fresh) => {
     setNotice(`${fresh.length} new TU notice(s) found. Open TU Notices to review them.`);
@@ -2973,8 +2798,6 @@ export default function App() {
   const sidebarRef = useRef(null);
   const sidebarToggleRef = useRef(null);
   const drawerCloseRef = useRef(null);
-  const mobileControlsRef = useRef(null);
-  const mobileControlsToggleRef = useRef(null);
   const previousSidebarOpenRef = useRef(false);
   const voiceRecognitionRef = useRef(null);
   const remindersRef = useRef(reminders);
@@ -2999,6 +2822,15 @@ export default function App() {
     .join("");
   const sidebarExpanded = isMobileLayout ? sidebarOpen : !sidebarCollapsed;
   const mobileDrawerActive = isMobileLayout && sidebarOpen;
+  const ne = language === "ne";
+  const inChat = !kundaliOpen && !horoscopeOpen && !knowledgeOpen;
+  const home = inChat && messages.length === 0;
+
+  function pickStarter(prompt) {
+    setInput(prompt);
+    textareaRef.current?.focus();
+  }
+
   const markFeedbackPrompted = useCallback((conversationId) => {
     if (!conversationId) return;
     setFeedbackPrompted((items) =>
@@ -3011,7 +2843,7 @@ export default function App() {
   const term = filter.trim().toLowerCase();
   // Render the actual conversation array directly. Date-group filtering can hide
   // valid chats when timestamps come back in an unexpected database format.
-  const visibleConversations = [...conversations]
+  const visibleConversations = useMemo(() => conversations
     .filter((conversation) => {
       const title = typeof conversation?.title === "string" && conversation.title.trim()
         ? conversation.title.trim()
@@ -3030,7 +2862,7 @@ export default function App() {
         return 0;
       };
       return toMillis(b?.updatedAt) - toMillis(a?.updatedAt);
-    });
+    }), [conversations, term]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 900px)");
@@ -3038,7 +2870,6 @@ export default function App() {
       setIsMobileLayout(mediaQuery.matches);
       if (!mediaQuery.matches) {
         setSidebarOpen(false);
-        setMobileControlsOpen(false);
       }
     };
     updateLayout();
@@ -3224,7 +3055,7 @@ export default function App() {
         }
       } catch (error) {
         if (!cancelled) {
-          setNotice(error.message || "Could not restore account session.");
+          setNotice(error instanceof SyntaxError ? "Could not reach the server. Refresh to reconnect." : error.message || "Could not restore account session.");
           // A failed session check is not proof that the user is signed out.
           // Keep local guest chats visible, but do not enable account syncing.
           setConversations(loadConversations());
@@ -3257,7 +3088,7 @@ export default function App() {
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [input]);
+  }, [input, inChat, home]);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -3305,27 +3136,6 @@ export default function App() {
     }
     previousSidebarOpenRef.current = sidebarOpen;
   }, [sidebarOpen]);
-
-  useEffect(() => {
-    if (!mobileControlsOpen) return undefined;
-    const onKey = (event) => {
-      if (event.key === "Escape") {
-        setMobileControlsOpen(false);
-        mobileControlsToggleRef.current?.focus();
-      }
-    };
-    const onPointerDown = (event) => {
-      if (!mobileControlsRef.current?.contains(event.target)) {
-        setMobileControlsOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [mobileControlsOpen]);
 
   function appendMessage(conversationId, message) {
     setConversations((list) =>
@@ -3735,6 +3545,7 @@ export default function App() {
   }
 
   function startNewChat() {
+    setFilter("");
     setActiveId(null);
     setKundaliOpen(false);
     setHoroscopeOpen(false);
@@ -4051,7 +3862,6 @@ export default function App() {
   }
 
   function toggleSidebar() {
-    setMobileControlsOpen(false);
     if (isMobileLayout) {
       setSidebarOpen((open) => !open);
     } else {
@@ -4061,7 +3871,6 @@ export default function App() {
 
   function closeSidebar() {
     setSidebarOpen(false);
-    setMobileControlsOpen(false);
   }
 
   function closeSidebarOnSelection(event) {
@@ -4086,61 +3895,45 @@ export default function App() {
         inert={!sidebarExpanded}
         onClick={closeSidebarOnSelection}
       >
-        <div className="brand">
-          <img src={nepalAiLogo} alt="" />
-          <div>
-            <div className="brand-name">NEPAL AI</div>
-            <div className="brand-sub">{text.tagline}</div>
-          </div>
-          <button
-            type="button"
-            className="icon-btn drawer-close"
-            ref={drawerCloseRef}
-            onClick={() => setSidebarOpen(false)}
-            aria-label={text.closeMenu}
-          >
-            <Icon name="x" />
+        <div className="brand-row">
+          <img src="/summit.svg" alt="" width="37" height="32"/>
+          Nepal AI
+          <button type="button" className="plain-icon" ref={drawerCloseRef} onClick={toggleSidebar}
+            title={text.closeMenu} aria-label={text.closeMenu}>
+            <Icon name={isMobileLayout ? "x" : "panel"} size={19}/>
           </button>
         </div>
-
         <button type="button" className="new-chat" onClick={startNewChat}>
-          <Icon name="plus" size={16} />
-          {text.newChat}
+          <Icon name="plus" size={20}/>{text.newChat}
         </button>
-
-        <nav className="sidebar-nav" aria-label="Main navigation">
-          <button type="button" className={!knowledgeOpen && !kundaliOpen && !horoscopeOpen ? "is-active" : ""} onClick={startNewChat}><span>⌂</span>{text.today}</button>
-          <button type="button" onClick={() => setFilter("")}><span>◉</span>{language === "ne" ? "अन्वेषण" : "Discover"}</button>
-          <button type="button" onClick={() => setStudyMode(true)}><span>▱</span>{text.study}</button>
-          <button type="button" className={knowledgeOpen ? "is-active" : ""} onClick={openKnowledgeWorkspace}><span>◇</span>{text.knowledge}</button>
-          <button type="button" onClick={openKundaliWorkspace}><span>♜</span>{language === "ne" ? "नेपाल हब" : "Nepal Hub"}</button>
-          <button type="button" onClick={() => setNoticesOpen(true)}><span>▤</span>{language === "ne" ? "TU सूचना" : "TU Notices"}</button>
+        <label className="search-field">
+          <Icon name="search" size={19}/>
+          <input type="search" value={filter} onChange={event => setFilter(event.target.value)}
+            placeholder={text.search} aria-label={text.search}/>
+        </label>
+        <nav aria-label={ne ? "उपकरणहरू" : "Tools"} className="tool-list">
+          <h2>{ne ? "उपकरणहरू" : "Tools"}</h2>
+          <button type="button" onClick={() => setDocumentStudioOpen(true)}>
+            <Icon name="file"/>{ne ? "फाइल बनाउनुहोस्" : "Create files"}
+          </button>
+          <button type="button" aria-pressed={workspaceOpen} onClick={() => {
+            setKnowledgeOpen(false);
+            setKundaliOpen(false);
+            setHoroscopeOpen(false);
+            setWorkspaceOpen(open => !open);
+          }}><Icon name="grid"/>{ne ? "कार्यक्षेत्र" : "Workspace"}</button>
+          <button type="button" aria-pressed={knowledgeOpen} onClick={openKnowledgeWorkspace}>
+            <Icon name="library"/>{text.knowledge}
+          </button>
+          <button type="button" aria-pressed={kundaliOpen || horoscopeOpen} onClick={openKundaliWorkspace}>
+            <Icon name="stars"/>{ne ? "कुण्डली एआई" : "Kundali AI"}
+          </button>
+          <button type="button" onClick={() => setNoticesOpen(true)}>
+            <Icon name="bell"/>{ne ? "TU सूचना" : "TU Notices"}
+          </button>
         </nav>
 
-        <label className="search-field">
-          <Icon name="search" size={15} />
-          <input
-            type="search"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder={text.search}
-            aria-label={text.search}
-          />
-        </label>
-
-        <button
-          type="button"
-          className={`sidebar-feature ${kundaliProfile ? "has-profile" : ""}`}
-          onClick={openKundaliWorkspace}
-        >
-          <Icon name="book" size={16} />
-          <span>
-            <strong>Horoscope · Kundali AI</strong>
-            <small>{kundaliProfile ? "Open your chart and private reading" : "Upload and review your birth chart"}</small>
-          </span>
-          <Icon name="arrow" size={14} />
-        </button>
-
+        <h2>{ne ? "हालका कुराकानी" : "Recent chats"}</h2>
         <nav className="history" aria-label={text.history}>
           {visibleConversations.length === 0 ? (
             <p className="history-empty">
@@ -4148,7 +3941,6 @@ export default function App() {
             </p>
           ) : (
             <section className="history-group">
-              <h2 className="history-label">{language === "ne" ? "हालका कुराकानी" : "Recent"}</h2>
               {visibleConversations.map((conversation) => {
                 const title = typeof conversation?.title === "string" && conversation.title.trim()
                   ? conversation.title.trim()
@@ -4164,7 +3956,7 @@ export default function App() {
                       onClick={() => openConversation(conversation.id)}
                       title={title}
                     >
-                      <span>{title}</span>
+                      <Icon name="chat" size={15}/><span>{title}</span>
                     </button>
                     <button
                       type="button"
@@ -4181,25 +3973,15 @@ export default function App() {
           )}
         </nav>
 
-        <footer className={`sidebar-foot ${user ? "has-account" : ""}`}>
-          <button type="button" className={`nai-upgrade-cta ${subscriptionNudge ? "is-nudged" : ""}`} onClick={() => { setSubscriptionOpen(true); setSubscriptionNudge(false); }}>
-            <span className="nai-upgrade-plus">＋</span><span><strong>{language === "ne" ? "योजना अपग्रेड" : "Upgrade +"}</strong><small>{language === "ne" ? "थप AI सन्देश र सुविधा" : "Unlock more AI capacity"}</small></span>
+        <footer className="sidebar-foot">
+          <button type="button" className={subscriptionNudge ? "upgrade is-nudged" : "upgrade"}
+            onClick={() => { setSubscriptionOpen(true); setSubscriptionNudge(false); }}>
+            <Icon name="stars" size={19}/>{ne ? "योजना अपग्रेड" : "Upgrade plan"}<Icon name="arrow" size={16}/>
           </button>
-          <button type="button" className="nai-voice-settings-toggle" onClick={() => setVoiceSettingsOpen((value) => !value)}>{language === "ne" ? "आवाज सेटिङ" : "Voice settings"}</button>
-          {voiceSettingsOpen && <VoicePicker language={language} />}
-          <span className="sidebar-founder">Founded by Rijan Aryal</span>
-          {user && (
-            <div
-              className="sidebar-account"
-              title={accountName || user.email || "Signed in"}
-              aria-label={`Signed in as ${accountName || user.email || "user"}`}
-            >
-              <span className="sidebar-account-avatar" aria-hidden="true">
-                {accountInitials || "U"}
-              </span>
-              <span className="sidebar-account-name">{accountShortName || "Account"}</span>
-            </div>
-          )}
+          <button type="button" onClick={() => setSettingsOpen(true)}>
+            <Icon name="gear" size={19}/>{ne ? "सेटिङ" : "Settings"}
+            {user && <span className="account-initials" title={accountShortName}>{accountInitials || "U"}</span>}
+          </button>
         </footer>
       </aside>
 
@@ -4216,7 +3998,7 @@ export default function App() {
       <main
         inert={mobileDrawerActive}
         aria-hidden={mobileDrawerActive ? "true" : undefined}
-        className={`main ${!kundaliOpen && !horoscopeOpen && !knowledgeOpen && messages.length === 0 ? "has-home" : ""} ${kundaliOpen || horoscopeOpen ? "has-kundali" : ""} ${workspaceOpen ? "has-artifact-workspace" : ""}`}
+        className={`main ${home ? "has-home" : ""} ${kundaliOpen || horoscopeOpen ? "has-kundali" : ""} ${workspaceOpen ? "has-artifact-workspace" : ""}`}
         onDragOver={(event) => {
           if (kundaliOpen || horoscopeOpen || knowledgeOpen) return;
           event.preventDefault();
@@ -4236,122 +4018,48 @@ export default function App() {
         }}
       >
         <header className="topbar">
-          <button
-            type="button"
-            className="icon-btn sidebar-toggle"
-            ref={sidebarToggleRef}
-            onClick={toggleSidebar}
-            aria-label={sidebarExpanded ? text.closeMenu : text.openMenu}
-            aria-controls="app-sidebar"
-            aria-expanded={sidebarExpanded}
-            title={sidebarExpanded ? text.closeMenu : text.openMenu}
-          >
-            <Icon name="menu" />
+          {!sidebarExpanded || isMobileLayout ? (
+            <button type="button" className="plain-icon sidebar-toggle" ref={sidebarToggleRef}
+              onClick={toggleSidebar} aria-label={text.openMenu} aria-controls="app-sidebar"
+              aria-expanded={sidebarExpanded} title={text.openMenu}>
+              <Icon name={isMobileLayout ? "menu" : "panel"} size={21}/>
+            </button>
+          ) : null}
+          {(!sidebarExpanded || isMobileLayout) && (
+            <div className="compact-brand"><img src="/summit.svg" alt="" width="30" height="26"/>Nepal AI</div>
+          )}
+          {inChat && (
+            <label className="answer-style" title={text.answerStyle}>
+              <Icon name="sliders" size={17}/>
+              <span>{text[personality + "Style"]}</span>
+              <Icon name="down" size={15}/>
+              <select value={personality} onChange={event => changePersonality(event.target.value)}
+                aria-label={text.answerStyle} disabled={pending}>
+                <option value="balanced">{text.balancedStyle}</option>
+                <option value="friendly">{text.friendlyStyle}</option>
+                <option value="professional">{text.professionalStyle}</option>
+                <option value="creative">{text.creativeStyle}</option>
+              </select>
+            </label>
+          )}
+          {!home && <div className="page-title">
+            {knowledgeOpen ? text.knowledge : horoscopeOpen ? "Horoscope" : kundaliOpen ? "Kundali AI" : active?.title}
+          </div>}
+          <button type="button" className="language" onClick={() => setLanguage(ne ? "en" : "ne")}
+            aria-label={text.localeLabel} title={text.localeLabel}>
+            <Icon name="globe" size={17}/>{ne ? "English" : "नेपाली"}
           </button>
-          <div className="mobile-header-brand">
-            <img src={nepalAiLogo} alt="" />
-            <span>NEPAL AI</span>
-          </div>
-          <div className="topbar-title">
-            {knowledgeOpen ? text.knowledge : horoscopeOpen ? "Horoscope" : kundaliOpen ? "Kundali AI" : active?.title ?? text.today}
-          </div>
-          <div
-            ref={mobileControlsRef}
-            className={`topbar-actions ${mobileControlsOpen ? "is-mobile-controls-open" : ""}`}
-          >
-            <button
-              type="button"
-              className="auth-trigger"
-              onClick={handleAccountButton}
-              title={user?.email || text.login}
-            >
-              {user ? text.logout : text.login}
-            </button>
-            <button
-              type="button"
-              ref={mobileControlsToggleRef}
-              className="mobile-controls-toggle"
-              onClick={() => setMobileControlsOpen((open) => !open)}
-              aria-label={text.options}
-              aria-controls="mobile-controls-panel"
-              aria-expanded={mobileControlsOpen}
-            >
-              <Icon name="more" />
-            </button>
-            <div id="mobile-controls-panel" className="topbar-controls">
-              <button
-                type="button"
-                className="theme-toggle"
-                onClick={() => setTheme((current) => current === "dark" ? "light" : "dark")}
-                aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-                title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-              >
-                <span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>
-                {theme === "dark" ? "Light mode" : "Dark mode"}
-              </button>
-              <button
-                type="button"
-                className="locale-toggle"
-                onClick={() => {
-                  setLanguage((current) => current === "en" ? "ne" : "en");
-                  setMobileControlsOpen(false);
-                }}
-                aria-label={text.localeLabel}
-                title={text.localeLabel}
-              >
-                <span className="locale-globe" aria-hidden="true">文</span>
-                {language === "en" ? "नेपाली" : "English"}
-              </button>
-              <label className="answer-style-control">
-                <span>{text.answerStyle}</span>
-                <select
-                  value={personality}
-                  onChange={(event) => {
-                    changePersonality(event.target.value);
-                    setMobileControlsOpen(false);
-                  }}
-                  aria-label={text.answerStyle}
-                  disabled={pending}
-                >
-                  <option value="balanced">{text.balancedStyle}</option>
-                  <option value="friendly">{text.friendlyStyle}</option>
-                  <option value="professional">{text.professionalStyle}</option>
-                  <option value="creative">{text.creativeStyle}</option>
-                </select>
-              </label>
-              <button
-                type="button"
-                className="workspace-toggle document-studio-trigger"
-                onClick={() => {
-                  setKnowledgeOpen(false);
-                  setKundaliOpen(false);
-                  setHoroscopeOpen(false);
-                  setWorkspaceOpen(false);
-                  setDocumentStudioOpen(true);
-                  setMobileControlsOpen(false);
-                }}
-              >
-                ✦ Create files
-              </button>
-              <button
-                type="button"
-                className={`workspace-toggle ${workspaceOpen ? "is-active" : ""}`}
-                onClick={() => {
-                  setKnowledgeOpen(false);
-                  setKundaliOpen(false);
-                  setHoroscopeOpen(false);
-                  setWorkspaceOpen((open) => !open);
-                  setMobileControlsOpen(false);
-                }}
-              >
-                Workspace
-              </button>
-            </div>
-            <StatusPill state={health} language={language} />
-          </div>
+          <button type="button" className="plain-icon" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}>
+            <Icon name={theme === "dark" ? "sun" : "moon"} size={19}/>
+          </button>
+          <button type="button" className="auth-trigger" onClick={handleAccountButton} title={user?.email || text.login}>
+            {user ? text.logout : text.login}
+          </button>
         </header>
 
-        <div className={`scroll ${!kundaliOpen && !horoscopeOpen && !knowledgeOpen && messages.length === 0 ? "scroll-home" : ""} ${horoscopeOpen ? "scroll-horoscope" : ""} ${knowledgeOpen ? "scroll-knowledge" : ""}`} ref={scrollRef}>
+        {!home && <div className={`scroll ${horoscopeOpen ? "scroll-horoscope" : ""} ${knowledgeOpen ? "scroll-knowledge" : ""}`} ref={scrollRef}>
           {knowledgeOpen ? (
             <KnowledgeWorkspace
               conversations={conversations}
@@ -4387,13 +4095,6 @@ export default function App() {
           ) : (
             <>
               <div className="thread">
-                {messages.length === 0 && !pending && (
-                  <Welcome
-                    language={language}
-                    onPick={(prompt) => handleSend(prompt)}
-                  />
-                )}
-
                 {messages.map((message, index) => (
                   <Message
                     key={message.id}
@@ -4424,16 +4125,9 @@ export default function App() {
                   <Thinking label={webSearch ? "Checking live sources…" : "Thinking…"} />
                 )}
               </div>
-              {messages.length === 0 && (
-                <HomeRail
-                  language={language}
-                  onPick={(prompt) => handleSend(prompt)}
-                  onOpenKundali={openKundaliWorkspace}
-                />
-              )}
             </>
           )}
-        </div>
+        </div>}
 
         {workspaceOpen && (
           <ArtifactWorkspace
@@ -4447,7 +4141,8 @@ export default function App() {
           />
         )}
 
-        {!kundaliOpen && !horoscopeOpen && !knowledgeOpen && <div className="composer-wrap">
+        {inChat && <div className="composer-wrap"><div className="compose-stack">
+          {home && <Greeting ne={ne}/>}
           <form
             className="composer"
             onSubmit={(event) => {
@@ -4473,94 +4168,38 @@ export default function App() {
               </div>
             )}
 
-            <div className="composer-row">
-              <button
-                type="button"
-                className="attach-btn"
-                aria-label={text.attachment}
-                title={`${text.attachment} (PNG, JPEG, WEBP)`}
-                onClick={() => fileRef.current?.click()}
-                disabled={pending || attachments.length >= MAX_IMAGES}
-              >
-                <Icon name="image" size={19} />
+            <textarea
+              ref={textareaRef}
+              value={input}
+              onChange={event => setInput(event.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder={voiceListening ? text.listening : text.composer}
+              rows={1}
+              maxLength={MAX_MESSAGE_CHARS}
+              aria-label={text.messageLabel}
+            />
+            <div className="compose-tools">
+              <button type="button" className="plain-icon attach-btn" aria-label={text.attachment}
+                title={`${text.attachment} (PNG, JPEG, WEBP)`} onClick={() => fileRef.current?.click()}
+                disabled={pending || attachments.length >= MAX_IMAGES}>
+                <Icon name="clip" size={19}/>
               </button>
-
-              <button
-                type="button"
-                className={`attach-btn ${voiceListening ? "is-listening" : ""}`}
-                aria-label={text.voice}
-                title={text.voice}
-                onClick={toggleVoiceInput}
-                disabled={pending}
-              >
-                <Icon name="mic" size={19} />
+              <button type="button" className="mode-btn" aria-pressed={webSearch} title={text.sourcesText}
+                onClick={() => setWebSearch(value => !value)}>
+                <Icon name="globe" size={16}/>{text.webSearch}
               </button>
-
-              <textarea
-                ref={textareaRef}
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
-                onKeyDown={onKeyDown}
-                placeholder={voiceListening ? text.listening : text.composer}
-                rows={1}
-                maxLength={MAX_MESSAGE_CHARS}
-                aria-label={text.messageLabel}
-              />
-
-              <button
-                type="submit"
-                className="send-btn"
-                aria-label={text.send}
-                disabled={pending || (!input.trim() && attachments.length === 0)}
-              >
-                <Icon name="send" size={17} />
+              <button type="button" className="mode-btn" aria-pressed={studyMode} title={text.studyMode}
+                onClick={() => setStudyMode(value => !value)}>
+                <Icon name="cap" size={18}/>{text.studyMode}
               </button>
-            </div>
-
-            <div className="composer-foot">
-              <div className="toggles">
-                <button
-                  type="button"
-                  className={`toggle ${webSearch ? "is-on" : ""}`}
-                  aria-pressed={webSearch}
-                  title={text.sourcesText}
-                  onClick={() => setWebSearch((value) => !value)}
-                >
-                  <Icon name="globe" size={14} />
-                  {text.webSearch}
-                </button>
-                <button
-                  type="button"
-                  className={`toggle ${studyMode ? "is-on" : ""}`}
-                  aria-pressed={studyMode}
-                  title={text.studyMode}
-                  onClick={() => setStudyMode((value) => !value)}
-                >
-                  <Icon name="book" size={14} />
-                  {text.studyMode}
-                </button>
-                <button
-                  type="button"
-                  className={`toggle ${voiceEnabled ? "is-on" : ""}`}
-                  aria-pressed={voiceEnabled}
-                  title={text.sound}
-                  onClick={() => setVoiceEnabled((value) => !value)}
-                >
-                  <Icon name="speaker" size={14} />
-                  {text.sound}
-                </button>
-                <button
-                  type="button"
-                  className={`toggle ${memoryEnabled ? "is-on" : ""}`}
-                  aria-pressed={memoryEnabled}
-                  title={`${text.memory}${memoryItems.length ? ` · ${memoryItems.length}` : ""}`}
-                  onClick={() => setMemoryEnabled((value) => !value)}
-                >
-                  <Icon name="brain" size={14} />
-                  {text.memory}
-                </button>
-              </div>
-              <span className="hint">{text.hint}</span>
+              <button type="button" className="plain-icon voice-btn" aria-pressed={voiceListening}
+                aria-label={text.voice} title={text.voice} onClick={toggleVoiceInput} disabled={pending}>
+                <Icon name="mic" size={21}/>
+              </button>
+              <button type="submit" className="send-btn" aria-label={text.send} title={text.send}
+                disabled={pending || (!input.trim() && attachments.length === 0)}>
+                <Icon name="up" size={21}/>
+              </button>
             </div>
 
             <input
@@ -4575,11 +4214,19 @@ export default function App() {
               }}
             />
           </form>
-        </div>}
+          {home && !input && !attachments.length && <Starters ne={ne} onPick={pickStarter}/>}
+        </div></div>}
 
-        <div className="trust-note">
-          NEPAL AI can make mistakes. Please verify important information.
-        </div>
+        {home ? (
+          <footer className="scene-footer">
+            <LocalTime ne={ne} onClick={() => setWeatherOpen(true)}/>
+            <span>{ne ? "नेपालमा निर्मित" : "Made in Nepal"} <span className="heart">♥</span></span>
+          </footer>
+        ) : (
+          <div className="trust-note">
+            {ne ? "नेपाल एआईले गल्ती गर्न सक्छ। महत्त्वपूर्ण जानकारी जाँच्नुहोस्।" : "Nepal AI can make mistakes. Verify important information."}
+          </div>
+        )}
 
         {dragging && !kundaliOpen && !horoscopeOpen && (
           <div className="drop-overlay">
@@ -4592,6 +4239,27 @@ export default function App() {
           </div>
         )}
       </main>
+      {weatherOpen && (
+        <Dialog title={ne ? "काठमाडौंको मौसम" : "Kathmandu weather"} onClose={() => setWeatherOpen(false)}>
+          <KathmanduWeather language={language}/>
+        </Dialog>
+      )}
+      {settingsOpen && (
+        <Dialog title={ne ? "सेटिङ" : "Settings"} onClose={() => setSettingsOpen(false)}>
+          {user && <p>{accountName} · {user.email}</p>}
+          <button type="button" className="preference-option" aria-pressed={memoryEnabled} onClick={() => setMemoryEnabled(value => !value)}>
+            <Icon name="brain"/>{text.memory} ({memoryItems.length})<i/>
+          </button>
+          <button type="button" className="preference-option" aria-pressed={voiceEnabled} onClick={() => setVoiceEnabled(value => !value)}>
+            <Icon name="speaker"/>{ne ? "जवाफ पढ्नुहोस्" : "Read answers aloud"}<i/>
+          </button>
+          <VoicePicker language={language}/>
+          <div className="about">
+            <span>{text.createdBy}</span>
+            <StatusPill state={health} language={language}/>
+          </div>
+        </Dialog>
+      )}
       <TuNoticeWatcher onNewNotices={handleTuNewNotices} />
       <SubscriptionCenter open={subscriptionOpen} onClose={() => setSubscriptionOpen(false)} onRequireLogin={() => { setSubscriptionOpen(false); setAuthDialogMode("login"); setAuthDialogOpen(true); }} language={language} />
       {noticesOpen && (
@@ -4603,7 +4271,9 @@ export default function App() {
         </div>
       )}
       {documentStudioOpen && (
-        <DocumentStudio theme={theme} onClose={() => setDocumentStudioOpen(false)} />
+        <Suspense fallback={<div className="toast" role="status">{ne ? "खुल्दैछ…" : "Opening studio…"}</div>}>
+          <DocumentStudio theme={theme} onClose={() => setDocumentStudioOpen(false)} />
+        </Suspense>
       )}
       {authDialogOpen && (
         <AuthDialog

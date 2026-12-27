@@ -13,6 +13,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource-variable/newsreader": "^6.0.0",
+    "@fontsource-variable/noto-sans-devanagari": "^6.0.0",
     "@vitejs/plugin-react": "^4.4.1",
     "docx": "^9.16.2",
     "dotenv": "^18.0.10",

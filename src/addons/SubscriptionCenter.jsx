@@ -24,8 +24,8 @@ export default function SubscriptionCenter({
 
   async function loadBilling() {
     const [planResponse, meResponse] = await Promise.all([
-      fetch("/api/billing/plans"),
-      fetch("/api/billing/me", { credentials: "include" }),
+      fetch("/api/billing/plans", { cache: "no-store" }),
+      fetch("/api/billing/me", { credentials: "include", cache: "no-store" }),
     ]);
 
     if (planResponse.ok) {
@@ -44,6 +44,7 @@ export default function SubscriptionCenter({
 
     if (meResponse.ok) {
       setBilling(await meResponse.json());
+      setError("");
     } else if (meResponse.status === 401) {
       setBilling(null);
       setError(
@@ -153,21 +154,25 @@ export default function SubscriptionCenter({
       }
 
       if (!response.ok) {
+        if (response.status === 429) {
+          throw new Error(result.error || "Too many payment attempts. Please wait and try again.");
+        }
         if (response.status === 404) {
           throw new Error("Khalti payment route not found. Replace server/addons/billing-addon.js and restart the backend.");
         }
         if (response.status === 401) {
-          throw new Error("Please sign in to NEPAL AI before purchasing a plan.");
+          throw new Error("Your NEPAL AI session has expired. Sign in again before purchasing a plan.");
         }
         throw new Error(result.error || `Could not start Khalti payment (HTTP ${response.status}).`);
       }
 
-      const paymentUrl = new URL(result.paymentUrl);
+      let paymentUrl;
+      try { paymentUrl = new URL(result.paymentUrl); } catch { paymentUrl = null; }
       const allowedHosts = new Set(["test-pay.khalti.com", "pay.khalti.com"]);
       if (
-        paymentUrl.protocol !== "https:" ||
-        !allowedHosts.has(paymentUrl.hostname) ||
-        !result.pidx
+        !paymentUrl || paymentUrl.protocol !== "https:" ||
+        !allowedHosts.has(paymentUrl.hostname) || paymentUrl.username || paymentUrl.password ||
+        !result.pidx || typeof result.pidx !== "string"
       ) {
         throw new Error("The server did not return a valid Khalti checkout URL.");
       }

@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
-import pptxgen from "pptxgenjs";
-import html2pdf from "html2pdf.js";
-import mermaid from "mermaid";
 import "./DocumentStudio.css";
 
 const DRAFT_KEY = "nepal-ai:document-studio:draft:v3";
 
-mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict", flowchart: { curve: "basis", htmlLabels: true } });
+let diagramEngine;
+function loadDiagramEngine() {
+  diagramEngine ??= import("mermaid").then(({ default: mermaid }) => {
+    mermaid.initialize({ startOnLoad: false, theme: "default", securityLevel: "strict", flowchart: { curve: "basis", htmlLabels: true } });
+    return mermaid;
+  });
+  return diagramEngine;
+}
 
 function DiagramPreview({ diagram, index }) {
   const hostRef = useRef(null);
@@ -17,6 +20,8 @@ function DiagramPreview({ diagram, index }) {
     async function renderDiagram() {
       if (!hostRef.current || !diagram?.code) return;
       try {
+        const mermaid = await loadDiagramEngine();
+        if (!active) return;
         const id = `nepal-ai-diagram-${index}-${Math.random().toString(36).slice(2, 8)}`;
         const result = await mermaid.render(id, diagram.code);
         if (active && hostRef.current) { hostRef.current.innerHTML = result.svg; setDiagramError(""); }
@@ -260,6 +265,7 @@ export default function DocumentStudio({ onClose, theme = "light" }) {
     setExporting(true);
     setError("");
     try {
+      const { default: html2pdf } = await import("html2pdf.js");
       await document.fonts?.ready;
       await html2pdf()
         .set({
@@ -290,6 +296,7 @@ export default function DocumentStudio({ onClose, theme = "light" }) {
     setExporting(true);
     setError("");
     try {
+      const { Document, HeadingLevel, Packer, Paragraph, TextRun } = await import("docx");
       const children = [
         new Paragraph({
           text: documentData.title,
@@ -369,6 +376,7 @@ export default function DocumentStudio({ onClose, theme = "light" }) {
     setExporting(true);
     setError("");
     try {
+      const { default: pptxgen } = await import("pptxgenjs");
       const pptx = new pptxgen();
       pptx.layout = "LAYOUT_WIDE";
       pptx.author = "NEPAL AI";
