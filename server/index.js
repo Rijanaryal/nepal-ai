@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { nepalNewsOptions } from "./addons/nepal-news.js";
 import {
   createHash,
   randomBytes,
@@ -945,23 +946,15 @@ app.post(
       /\b(?:etf|stock|ticker|share price|expense ratio|dividend yield|market cap|nasdaq|nyse|investment fund)\b/i;
     const isRonbRequest = ronbEntityPattern.test(latestQuestion) && !financeContextPattern.test(latestQuestion);
 
-    // In NEPAL AI, an unqualified "latest news" request defaults to Nepal.
-    // Explicit foreign/world news requests continue through the normal search.
-    const newsQuestionPattern =
-      /\b(?:news|headlines|breaking news|latest updates)\b|समाचार|ताजा खबर/i;
-    const explicitNepalPattern = /\b(?:nepal|nepali|in nepal)\b|नेपाल|नेपाली/i;
-    const nonNepalNewsPattern =
-      /\b(?:world|global|international|india|indian|china|chinese|usa|united states|uk|britain|pakistan|bangladesh)\b/i;
-    const isNepalNewsQuestion =
-      isRonbRequest || (newsQuestionPattern.test(latestQuestion) &&
-      (explicitNepalPattern.test(latestQuestion) || !nonNepalNewsPattern.test(latestQuestion)));
+    const newsOptions = !translation && !kundaliTask && !isRonbRequest
+      ? nepalNewsOptions(latestQuestion) : null;
 
     const answerMode = classifyAnswerMode(latestQuestion);
     const automaticSearch =
       !search && !translation && !kundaliTask && !isTuNoticeQuestion &&
-      !isNepalNewsQuestion && isLiveDataQuestion(latestQuestion);
+      !isRonbRequest && (Boolean(newsOptions) || isLiveDataQuestion(latestQuestion));
     const shouldSearch =
-      !isTuNoticeQuestion && !isNepalNewsQuestion &&
+      !isTuNoticeQuestion && !isRonbRequest &&
       (Boolean(search) || automaticSearch);
 
     if (
@@ -1045,7 +1038,7 @@ app.post(
       }
     }
 
-    if (isNepalNewsQuestion) {
+    if (isRonbRequest) {
       try {
         const newsResult = await Promise.race([
           getLatestRonbNews(),
@@ -1084,6 +1077,7 @@ app.post(
               api_key: process.env.TAVILY_API_KEY,
               query: latestQuestion,
               search_depth: "basic",
+              ...newsOptions,
               max_results: maxSearchResults,
               include_answer: false,
               include_raw_content: false,
@@ -1264,14 +1258,15 @@ You are NEPAL AI. Be helpful, honest, knowledgeable, and respectful.`,
         `SUBSCRIPTION RESPONSE STYLE (${billingProfile.plan.name}): ${billingProfile.plan.style}`,
         ...(tuNoticeContext ? [tuNoticeContext] : []),
         ...(ronbNewsContext ? [ronbNewsContext] : []),
-        isNepalNewsQuestion
+        ...(newsOptions ? ["For Nepal news, prefer distinct publishers and recent dated stories. Cite each headline with its result number. Report dates only when supported. Distinguish disputed claims and never imply every publisher was checked."] : []),
+        isRonbRequest
           ? "RONB SOURCE LOCK: When the user's request mentions RONB or Routine of Nepal Banda, RONB means the Nepal news publisher Routine of Nepal Banda / RONB Post at https://www.ronbpost.com/. It does NOT mean the Baron First Principles ETF, a stock ticker, or any financial product unless the user explicitly asks about finance. For RONB requests, answer only from the supplied RONB Post live evidence. Present concise headlines, evidence-based summaries, dates only when supplied, and original article URLs. If no live evidence was retrieved, clearly say RONB Post could not be checked; never substitute stock-market data or invent headlines."
           : "",
         "Match the language of the latest typed user message: English input gets English, Nepali in Devanagari gets Nepali in Devanagari, Romanized Nepali gets Romanized Nepali, and mixed input gets a similar mix. If the user sends only an image with no typed question, use English.",
 
         "Do not invent facts, dates, names, statistics, or citations. If uncertain, say so.",
 
-        "Format answers with clear Markdown headings, short paragraphs, lists, and tables when useful. Keep ordinary bold text the normal heading/body color; do not make every emphasized phrase green or assign colors sentence by sentence. Use [green:text] for genuinely positive outcomes or confirmed success, [red:text] for errors or serious risks, [amber:text] for cautions, [blue:text] for useful facts or technical information, and [purple:text] sparingly for creative insights. Highlight only a few important words or short phrases; leave most text in the default color. End every answer with one concise, relevant takeaway or practical tip in a final Markdown blockquote beginning [!IMPORTANT] or [!TIP]. If there is no practical tip, use a one-sentence key takeaway. This green takeaway must be the final content of the answer; do not add anything after it. Use [!NOTE], [!WARNING], [!CAUTION], or [!ERROR] for other relevant callouts. Never ask whether the user found a routine answer helpful or request feedback after every response; prioritize answering their question. Never output raw HTML.",
+        "Format answers with clear Markdown headings, short paragraphs, lists, and tables when useful. Keep ordinary bold text the normal heading/body color; do not make every emphasized phrase green or assign colors sentence by sentence. Use [green:text] for genuinely positive outcomes, important facts, key takeaways or confirmed success, [red:text] for warnings, cautions, errors or serious risks, [blue:text] for useful facts or technical information, and [purple:text] sparingly for creative insights. Highlight only a few important words or short phrases; leave most text in the default color. End every answer with one concise, relevant takeaway or practical tip in a final Markdown blockquote beginning [!IMPORTANT] or [!TIP]. If there is no practical tip, use a one-sentence key takeaway. This green takeaway must be the final content of the answer; do not add anything after it. For a real warning or risk use a separate Markdown blockquote starting with > [!WARNING] followed by the warning. Mark a key point with > [!IMPORTANT]. Separate each callout from other content with a blank line. Keep these markers in English even in Nepali conversations. Never ask whether the user found a routine answer helpful or request feedback after every response; prioritize answering their question. Never output raw HTML.",
 
         answerMode === "visual"
           ? "Answer-to-visual mode: represent the explanation with a concise Mermaid flowchart (fenced mermaid block) when the topic has a clear sequence or relationships. Explain the visual briefly and keep labels short."

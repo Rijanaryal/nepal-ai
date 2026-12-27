@@ -985,7 +985,7 @@ function renderCallout(lines, key) {
 
   const type = match[1].toLowerCase();
   const kind = type === "danger" ? "error" : type;
-  const label = kind === "important" ? "KEY INSIGHT" : match[1];
+  const label = kind === "important" ? "IMPORTANT" : match[1];
   const content = [match[2], ...lines.slice(1)].filter(Boolean);
 
   return (
@@ -1397,7 +1397,7 @@ function Dialog({ title, onClose, children }) {
   );
 }
 
-function LocalTime({ ne, onClick }) {
+function LocalTime({ ne, onClick, weather, condition }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = setTimeout(() => setNow(new Date()), 60000 - Date.now() % 60000);
@@ -1408,6 +1408,13 @@ function LocalTime({ ne, onClick }) {
       <Icon name="pin" size={15}/>{ne ? "काठमाडौं" : "Kathmandu"}
       <span>·</span>
       {now.toLocaleTimeString(ne ? "ne-NP" : "en-US", { timeZone: "Asia/Kathmandu", hour: "numeric", minute: "2-digit" })}
+      <span className="weather-summary">
+        {condition ? <>
+          <span aria-hidden="true">{condition.icon}</span>
+          {Math.round(weather.temperature)}°C
+          <span className="weather-label">{condition.label}</span>
+        </> : weather.status === "loading" ? "…" : ne ? "मौसम उपलब्ध छैन" : "Weather unavailable"}
+      </span>
       <Icon name="down" size={14}/>
     </button>
   );
@@ -1444,7 +1451,7 @@ function getWeatherCondition(code, isDay, language) {
     ? (isDay ? "☀" : "☾")
     : code <= 2
       ? "⛅"
-      : [45, 48].includes(code)
+      : [3, 45, 48].includes(code)
         ? "☁"
         : [71, 73, 75, 85, 86].includes(code)
           ? "❄"
@@ -1455,6 +1462,8 @@ function getWeatherCondition(code, isDay, language) {
 }
 
 function KathmanduWeather({ language }) {
+  const ne = language === "ne";
+  const [weatherOpen, setWeatherOpen] = useState(false);
   const [weather, setWeather] = useState({ status: "loading" });
   useEffect(() => {
     const controller = new AbortController();
@@ -1472,7 +1481,7 @@ function KathmanduWeather({ language }) {
         });
         const response = await fetch(
           `https://api.open-meteo.com/v1/forecast?${query}`,
-          { signal: controller.signal },
+          { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) },
         );
         if (!response.ok) {
           throw new Error(`Weather service returned ${response.status}.`);
@@ -1515,6 +1524,10 @@ function KathmanduWeather({ language }) {
     : null;
 
   return (
+    <>
+      <LocalTime ne={ne} weather={weather} condition={condition} onClick={() => setWeatherOpen(true)}/>
+      {weatherOpen && (
+        <Dialog title={ne ? "काठमाडौंको मौसम" : "Kathmandu weather"} onClose={() => setWeatherOpen(false)}>
       <section className="nepal-focus-card">
         <div className="focus-weather">
           <span className="weather-sun" aria-hidden="true">{condition?.icon ?? "◌"}</span>
@@ -1545,7 +1558,9 @@ function KathmanduWeather({ language }) {
           Weather data: Open-Meteo
         </a>
       </section>
-
+        </Dialog>
+      )}
+    </>
   );
 }
 
@@ -2758,7 +2773,6 @@ export default function App() {
     typeof window !== "undefined" &&
     window.matchMedia("(max-width: 900px)").matches,
   );
-  const [weatherOpen, setWeatherOpen] = useState(false);
   const [kundaliOpen, setKundaliOpen] = useState(false);
   const [horoscopeOpen, setHoroscopeOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -4219,8 +4233,8 @@ export default function App() {
 
         {home ? (
           <footer className="scene-footer">
-            <LocalTime ne={ne} onClick={() => setWeatherOpen(true)}/>
             <span>{ne ? "नेपालमा निर्मित" : "Made in Nepal"} <span className="heart">♥</span></span>
+            <KathmanduWeather language={language}/>
           </footer>
         ) : (
           <div className="trust-note">
@@ -4239,11 +4253,6 @@ export default function App() {
           </div>
         )}
       </main>
-      {weatherOpen && (
-        <Dialog title={ne ? "काठमाडौंको मौसम" : "Kathmandu weather"} onClose={() => setWeatherOpen(false)}>
-          <KathmanduWeather language={language}/>
-        </Dialog>
-      )}
       {settingsOpen && (
         <Dialog title={ne ? "सेटिङ" : "Settings"} onClose={() => setSettingsOpen(false)}>
           {user && <p>{accountName} · {user.email}</p>}

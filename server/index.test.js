@@ -315,6 +315,9 @@ test("current-events questions automatically search Tavily and cite usable resul
       "What are the latest news headlines in Nepal today?",
     );
     assert.equal(tavilyRequest.body.max_results, 5);
+    assert.equal(tavilyRequest.body.include_domains.length, 29);
+    assert.ok(tavilyRequest.body.include_domains.includes("kathmandupost.com"));
+    assert.equal(tavilyRequest.body.time_range, "day");
     assert.match(
       groqPayload.messages[0].content,
       /Tavily search results[\s\S]*A current report about Nepal/,
